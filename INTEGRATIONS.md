@@ -53,6 +53,16 @@ The example discards pending inputs on failure; completed tool arguments do not
 establish success of the entire response. Aborting a pending read releases the
 SDK stream lock and cancels the response body.
 
+Claude on Amazon Bedrock `InvokeModelWithResponseStream` works through the
+maintained [`examples/bedrock-invoke-claude.mjs`](examples/bedrock-invoke-claude.mjs)
+decoder, checked on 2026-11-28 with `@aws-sdk/client-bedrock-runtime` 3.1161.0's
+real event-stream deserializer and an offline request handler. Each
+`chunk.bytes` is one Anthropic Messages stream event; the example parses it and
+reuses `streamfold/anthropic`. `streamfold/bedrock` reads ConverseStream only
+and yields no tool input from these bodies. The SDK throws mid-stream
+exceptions such as `ThrottlingException` from its iterator, and the reader
+rethrows them after discarding pending inputs. Leaving the loop early does not
+close the SDK's response body, so abort the request signal on exit.
 LangGraph's `streamMode: "messages"` works through
 [`examples/langgraph.mjs`](examples/langgraph.mjs), checked on 2026-11-28 with
 `@langchain/langgraph` 1.7.5 and `@langchain/core` 1.4.1. It gives each model
@@ -142,7 +152,7 @@ Run the checked-in SDK fixtures and type boundaries without credentials:
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
-node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs
+node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs
 pnpm check
 pnpm pack:check
 ```

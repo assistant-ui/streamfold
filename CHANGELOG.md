@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Add a tested example for Claude on Amazon Bedrock
+  `InvokeModelWithResponseStream`. Each `chunk.bytes` is an Anthropic Messages
+  stream event, so `examples/bedrock-invoke-claude.mjs` decodes it and reuses
+  `streamfold/anthropic`; partial tool input such as `{ city: "San Fran" }`
+  appears before the JSON closes. `streamfold/bedrock` still reads
+  ConverseStream only, and no subpath was added.
 - Add a LangGraph example that reads `streamMode: "messages"` with one
   `langchain()` reader per model call. Parallel nodes that each start a tool
   call at index 0 no longer close or receive each other's arguments, as they

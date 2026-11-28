@@ -801,6 +801,17 @@ calls, preserving the message stop payload as `cause`. Previously emitted
 completions are not retracted. AWS SDK types are accepted directly,
 but the AWS SDK is not a runtime dependency of Streamfold.
 
+`streamfold/bedrock` reads ConverseStream events only. Use it when you call
+`ConverseStreamCommand`. When you call `InvokeModelWithResponseStreamCommand`
+with a Claude model, each `chunk.bytes` is one Anthropic Messages stream event
+as JSON; the Bedrock adapter reads no tool input from that stream and reports
+only `NO_TOOL_EVENTS`. Decode the bytes and pass the events to
+`streamfold/anthropic`, as the
+[Bedrock InvokeModel example](examples/README.md#bedrock-invokemodel-with-claude)
+does. Calls then follow the Anthropic rules above. Mid-stream exceptions such
+as `ThrottlingException` are thrown by the SDK's iterator and rethrown
+unchanged.
+
 The Gemini adapter accepts the Interactions API's `arguments_delta` events
 and the older `arguments` / `partial_arguments` shape. The empty object at
 `step.start` is a placeholder while deltas arrive. A call with no argument
