@@ -53,6 +53,14 @@ The example discards pending inputs on failure; completed tool arguments do not
 establish success of the entire response. Aborting a pending read releases the
 SDK stream lock and cancels the response body.
 
+LangGraph's `streamMode: "messages"` works through
+[`examples/langgraph.mjs`](examples/langgraph.mjs), checked on 2026-11-28 with
+`@langchain/langgraph` 1.7.5 and `@langchain/core` 1.4.1. It gives each model
+call, keyed by checkpoint namespace and message ID, its own `langchain()`
+reader. Real graphs with a scripted streaming chat model cover parallel nodes
+that interleave index-0 calls, a node that fails mid-call, abort, and early
+exit. No provider chat model integration was tested.
+
 Gemini's adapter targets **Interactions**, not native GenerateContent object
 arguments. The Ollama example below targets its OpenAI-compatible endpoint,
 not native `/api/chat` object arguments. Completed argument objects do not need

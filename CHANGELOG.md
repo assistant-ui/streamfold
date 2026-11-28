@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Add a LangGraph example that reads `streamMode: "messages"` with one
+  `langchain()` reader per model call. Parallel nodes that each start a tool
+  call at index 0 no longer close or receive each other's arguments, as they
+  do when one reader reads the whole stream.
 - Read OpenAI Responses remote MCP tool calls through `streamfold/openai`.
   `mcp_call` items now stream argument previews from
   `response.mcp_call_arguments.delta` and complete on
