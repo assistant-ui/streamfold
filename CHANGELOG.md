@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Add a tested example for Claude on Amazon Bedrock
+  `InvokeModelWithResponseStream`. Each `chunk.bytes` is an Anthropic Messages
+  stream event, so `examples/bedrock-invoke-claude.mjs` decodes it and reuses
+  `streamfold/anthropic`; partial tool input such as `{ city: "San Fran" }`
+  appears before the JSON closes. `streamfold/bedrock` still reads
+  ConverseStream only, and no subpath was added.
+
 - Add `mistralChat` from `streamfold/mistral` for decoded Mistral chat streams.
   It tracks interleaved function calls by choice and tool index, accepts whole
   argument objects, and rejects truncated calls.

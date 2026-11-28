@@ -427,6 +427,84 @@ the real SDK's SSE decoder. `pnpm typecheck` also checks an actual
 `@mistralai/mistralai@3.4.0`; they do not make live model requests or establish
 an end-to-end performance improvement.
 
+## Bedrock InvokeModel with Claude
+
+`streamfold/bedrock` reads `ConverseStreamCommand` events.
+`InvokeModelWithResponseStreamCommand` returns a different stream: each
+`chunk.bytes` is one Anthropic Messages stream event as JSON, and the Converse
+adapter reads no tool input from it. [`bedrock-invoke-claude.mjs`](./bedrock-invoke-claude.mjs)
+decodes those bytes and passes each event to `streamfold/anthropic`, so a
+partial input such as `{ city: "San Fran" }` appears before the JSON closes.
+It adds no Streamfold subpath.
+
+| Your request | Reader |
+| --- | --- |
+| `ConverseStreamCommand` | `bedrock` from `streamfold/bedrock` |
+| `InvokeModelWithResponseStreamCommand` with a Claude model and an Anthropic Messages body | `readToolInputs` from this example |
+
+Other models send their own InvokeModel payload formats; this example reads
+Claude's only. Copy it alongside your application with
+`@aws-sdk/client-bedrock-runtime` and `streamfold`:
+
+```js
+import { BedrockRuntimeClient, InvokeModelWithResponseStreamCommand } from "@aws-sdk/client-bedrock-runtime";
+import { readToolInputs } from "./bedrock-invoke-claude.mjs";
+
+const client = new BedrockRuntimeClient({ region: process.env.AWS_REGION });
+const controller = new AbortController();
+try {
+  const { body } = await client.send(new InvokeModelWithResponseStreamCommand({
+    modelId: process.env.BEDROCK_MODEL_ID,
+    contentType: "application/json",
+    body: JSON.stringify({
+      anthropic_version: "bedrock-2023-05-31",
+      max_tokens: 1024,
+      tools: [{
+        name: "weather",
+        input_schema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+      }],
+      tool_choice: { type: "tool", name: "weather" },
+      messages: [{ role: "user", content: "What's the weather in San Francisco?" }],
+    }),
+  }), { abortSignal: controller.signal });
+
+  for await (const update of readToolInputs(body, { signal: controller.signal })) {
+    console.log(update.type, update.id, update.partialValue);
+  }
+} finally {
+  // Leaving the loop early does not close the SDK's response body; aborting does.
+  controller.abort();
+}
+```
+
+`update.id` is Claude's `tool_use` ID. Previews are immutable snapshots, and
+calls complete at `content_block_stop` under the Anthropic rules in
+[API.md](../API.md#end-of-stream). Text blocks and the
+`amazon-bedrock-invocationMetrics` key on the final `message_stop` event are
+ignored. Consume the SDK stream once: if you also need text or metrics, decode
+`chunk.bytes` in your own loop and push each event to `streamfold/anthropic`.
+
+The SDK throws mid-stream exceptions from its iterator as its own classes, such
+as `ThrottlingException` and `ModelStreamErrorException`. The reader rethrows
+them unchanged and discards pending inputs; completed inputs are not retracted.
+A chunk without `bytes` fails with a `TypeError`.
+
+Pass the same signal to `client.send` and the reader. Aborting during a pending
+read rejects with the signal's reason and aborts the request. Breaking out of
+the loop discards pending inputs, but the SDK's event-stream iterator does not
+forward `return()` to the response body, so abort the request as the `finally`
+block above does.
+
+Run `node --test examples/bedrock-invoke-claude.test.mjs` without credentials.
+It sends requests through `@aws-sdk/client-bedrock-runtime` 3.1161.0 with an
+offline request handler that returns event-stream bytes, so the SDK's own
+deserializer runs. It covers one call in fragments, text before a call, two
+calls, mid-stream `throttlingException` and `modelStreamErrorException`, the
+final metrics chunk, a chunk without bytes, aborting a pending read, and leaving
+early; each ends with no streams left in the pool. `pnpm typecheck` checks the
+example against the SDK's `ResponseStream` type. No live Bedrock request was
+made.
+
 ## Interactive assistant-ui demo
 
 The [standalone React demo](./assistant-ui-demo/README.md) consumes the published
