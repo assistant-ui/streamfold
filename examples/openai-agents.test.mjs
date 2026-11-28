@@ -252,6 +252,37 @@ test("Responses turn boundary finalizes pending input before the next model turn
   );
 });
 
+test("hosted MCP arguments in Responses envelopes follow the openAI rules", () => {
+  const stream = openAIAgents();
+  const raw = (event) => ({
+    type: "raw_model_stream_event",
+    source: "openai-responses",
+    data: { type: "model", event },
+  });
+  const item = { type: "mcp_call", id: "mcp", name: "search_docs", server_label: "docs", arguments: "" };
+  const updates = [
+    { type: "response.output_item.added", item },
+    { type: "response.mcp_call_arguments.delta", item_id: "mcp", delta: '{"query":"rain' },
+    { type: "response.mcp_call_arguments.delta", item_id: "mcp", delta: ' gear"}' },
+    { type: "response.mcp_call_arguments.done", item_id: "mcp", arguments: '{"query":"rain gear"}' },
+    { type: "response.mcp_call.failed", item_id: "mcp" },
+  ].flatMap((event) => stream.pushAll(raw(event)));
+  assert.deepEqual(
+    updates.map(({ type, id }) => [type, id]),
+    [
+      ["start", "mcp"],
+      ["update", "mcp"],
+      ["update", "mcp"],
+      ["complete", "mcp"],
+    ],
+  );
+  assert.deepEqual(stream.pushAll({ type: "raw_model_stream_event", data: { type: "response_done" } }), []);
+  assert.deepEqual(
+    stream.finish().map(({ id, value }) => [id, value]),
+    [["mcp", { query: "rain gear" }]],
+  );
+});
+
 test("a text-only Runner result is available without argument updates", async () => {
   const chunk = {
     id: "cmpl-text",

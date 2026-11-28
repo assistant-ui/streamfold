@@ -74,6 +74,76 @@ Run `node --test examples/openai-agents.test.mjs` for the credential-free versio
 It runs the example with real Chat Completions and Responses models over local
 SSE fixtures. Both use the public entry in this checkout.
 
+## LangGraph parallel nodes
+
+Nodes in the same LangGraph step call their models at the same time, and each
+call numbers its tool calls from index 0. One `langchain()` reader routes
+id-less fragments by index, so starting the second call closes the first one
+early and sends the first call's next fragment to the second. With a
+no-argument tool, the two calls swap values and nothing fails.
+[`langgraph.mjs`](./langgraph.mjs) gives each model call its own reader and pool:
+
+```js
+import { readToolInputs } from "./langgraph.mjs";
+
+const controller = new AbortController();
+const stream = await graph.stream(input, {
+  streamMode: "messages",
+  signal: controller.signal,
+});
+
+for await (const update of readToolInputs(stream, { signal: controller.signal })) {
+  console.log(update.node, update.id, update.partialValue);
+}
+```
+
+Each `[message, metadata]` tuple is routed by its message ID. LangGraph gives
+later chunks of a chat model run the ID of its first chunk when they arrive
+without one, and uses `run-<run ID>` when the provider sends none. `langgraph_node` and
+`checkpoint_ns` name the node's task, not the model call: a node that calls two
+models at once has one of each. The key also includes `checkpoint_ns`, because
+providers can supply their own message IDs and some repeat them across
+requests. Two calls made at once by one node with the same provider ID can't be
+told apart.
+
+Updates add `messageId` and `node` to the usual lifecycle fields; `update.id`
+is still the tool call ID. The messages stream mode has no per-call end event,
+so arguments complete when the graph stream ends. A failed node, an abort, or
+leaving the loop early discards pending arguments and cancels the graph run.
+Pass the same signal to `graph.stream` so an abort before reading starts also
+stops the run. Models that don't stream emit one whole `AIMessage` without tool
+call chunks, which yields nothing.
+
+With several stream modes, pass the `"messages"` payloads to one
+`langGraphMessages()` instance yourself. With `subgraphs: true`, each item
+also starts with its namespace.
+
+```js
+import { langGraphMessages } from "./langgraph.mjs";
+
+const inputs = langGraphMessages({ snapshots: "immutable" });
+try {
+  const stream = await graph.stream(input, { streamMode: ["messages", "updates"] });
+  for await (const [mode, payload] of stream) {
+    if (mode === "messages") for (const update of inputs.pushAll(payload)) render(update);
+  }
+  for (const update of inputs.finish()) render(update);
+} finally {
+  inputs.dispose();
+}
+```
+
+Run `node --test examples/langgraph.test.mjs` without credentials. The tests
+build real `@langchain/langgraph` 1.7.5 graphs whose nodes call a scripted
+`BaseChatModel`, not a provider integration. It streams `AIMessageChunk` tool
+call chunks in a fixed interleaving. The tests cover interleaved index-0 calls
+from parallel nodes, two tool calls in one message, a repeated provider message
+ID, two model calls in one node, a node that fails mid-call, abort, early exit,
+and a multi-mode stream, and check that no parser stays active. `pnpm
+typecheck` checks the example against LangGraph's stream types. The example
+uses only published APIs, and its split tests also pass against
+`streamfold@0.1.21`. No live model request was made.
+
 ## Pi native events (unreleased)
 
 Use the candidate package from this checkout. Streamfold 0.1.21 lacks
@@ -139,11 +209,21 @@ surfaces failed and terminal incomplete responses, and cancels its SDK iterator
 on failure or early exit. A complete value has passed JSON parsing; validate its
 schema and authorize any tool execution in your application.
 
+If the request also lists a remote MCP server (`{ type: "mcp", ... }` in
+`tools`), the same reader previews each `mcp_call` item's arguments while the
+model writes them. `update.id` is the `mcp_call` item ID. OpenAI runs that tool,
+so a `complete` update means the arguments are final, not that the call
+succeeded. A failed remote call keeps its completed arguments and the reader
+continues. Read `status`, `output`, and `error` from the final `mcp_call` item
+in your own response handler. This needs a build containing this change;
+Streamfold 0.1.21 ignores `mcp_call` items.
+
 Run `node --test examples/openai.test.mjs` without credentials for fragmented SSE
-decoding, concurrent calls, immutable previews, final arguments, errors,
-cancellation, and the executable against a local HTTP fixture. `pnpm typecheck`
-checks the example against `openai@7.47.0`. These checks do not make live model
-requests or establish a performance improvement. The example uses the public
+decoding, concurrent calls, remote MCP calls mixed with function calls,
+immutable previews, final arguments, errors, cancellation, and the executable
+against a local HTTP fixture. `pnpm typecheck` checks the example against
+`openai@7.47.0`. These checks do not make live model requests or establish a
+performance improvement. The example uses the public
 `streamfold/openai` adapter; it does not replace the SDK's own parser.
 
 ## OpenAI Chat Completions

@@ -23,12 +23,38 @@ export type OpenAiResponsesToolEvent =
       readonly item_id: string;
       readonly arguments: string;
     }
+  | {
+      readonly type: "response.mcp_call_arguments.delta";
+      readonly item_id: string;
+      readonly delta: string;
+    }
+  | {
+      readonly type: "response.mcp_call_arguments.done";
+      readonly item_id: string;
+      readonly arguments: string;
+    }
+  | {
+      /** Completes an `mcp_call` item that is still open; other items are ignored. */
+      readonly type: "response.output_item.done";
+      readonly item: {
+        readonly type: string;
+        readonly id: string;
+        readonly arguments?: string | undefined;
+      };
+    }
   | { readonly type: string }
   | {
       readonly type: string;
       readonly [key: string]: unknown;
     };
 
+/**
+ * Parse tool arguments from one Responses stream: `function_call` items and
+ * remote MCP `mcp_call` items. A call completes on its `arguments.done` event;
+ * an MCP call still open at `response.output_item.done` completes from the
+ * item's `arguments`. `response.mcp_call.completed` and `.failed` report the
+ * remote tool's outcome and are ignored. This adapter never executes tools.
+ */
 export const openAI: BatchStructuredStreamIntegration<
   OpenAiResponsesToolEvent,
   string
