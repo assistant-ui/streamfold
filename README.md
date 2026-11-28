@@ -200,7 +200,10 @@ preserve their native `SyntaxError` or `RangeError` type and include a stable
 LangChain chunks can identify a call by index or, when the index is absent,
 by call ID. Each unindexed fragment must carry its call ID. As with
 LangChain's `concat`, a new call ID at an index already in use starts a
-separate call; the previous call at that index completes first.
+separate call; the previous call at that index completes first. Give each
+model call its own reader: parallel LangGraph nodes stream several calls that
+all start at index 0. The [LangGraph example](examples/README.md#langgraph-parallel-nodes)
+splits `streamMode: "messages"` by model call.
 
 For a custom event protocol, `defineAdapter(mapEvent)` accepts a synchronous
 mapper returning `start`, `delta`, `end`, or `abort` operations. Each factory

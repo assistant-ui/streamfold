@@ -616,6 +616,11 @@ the SDK. Any received non-whitespace argument text must form valid JSON;
 incomplete or malformed arguments still fail. This applies to indexed calls and
 calls correlated only by ID.
 
+Use one LangChain integration per model call. LangGraph's
+`streamMode: "messages"` interleaves the calls of parallel nodes, which can all
+use index 0; [`examples/langgraph.mjs`](examples/langgraph.mjs) routes each
+message ID to its own integration and pool.
+
 The Bedrock, Cohere, AG-UI, and Vercel adapters follow the same rule: a call
 that ends with omitted, empty, or whitespace-only argument text completes as
 `{}` once its closing event arrives. If the stream ends before that event, the
