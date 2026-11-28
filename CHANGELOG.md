@@ -6,6 +6,16 @@
   `langchain()` reader per model call. Parallel nodes that each start a tool
   call at index 0 no longer close or receive each other's arguments, as they
   do when one reader reads the whole stream.
+- Read OpenAI Responses remote MCP tool calls through `streamfold/openai`.
+  `mcp_call` items now stream argument previews from
+  `response.mcp_call_arguments.delta` and complete on
+  `response.mcp_call_arguments.done`, like function calls. Previously they
+  produced no updates. A failed remote call (`response.mcp_call.failed`) is
+  the tool's outcome: its arguments stay complete and the stream continues. An
+  MCP call still open at `response.output_item.done` completes from the item's
+  final `arguments`. `mcp_list_tools` and `mcp_approval_request` items are
+  ignored. `openAIAgents` reads hosted MCP calls from Responses events the same
+  way.
 
 - Add `mistralChat` from `streamfold/mistral` for decoded Mistral chat streams.
   It tracks interleaved function calls by choice and tool index, accepts whole

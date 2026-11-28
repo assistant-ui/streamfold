@@ -209,11 +209,21 @@ surfaces failed and terminal incomplete responses, and cancels its SDK iterator
 on failure or early exit. A complete value has passed JSON parsing; validate its
 schema and authorize any tool execution in your application.
 
+If the request also lists a remote MCP server (`{ type: "mcp", ... }` in
+`tools`), the same reader previews each `mcp_call` item's arguments while the
+model writes them. `update.id` is the `mcp_call` item ID. OpenAI runs that tool,
+so a `complete` update means the arguments are final, not that the call
+succeeded. A failed remote call keeps its completed arguments and the reader
+continues. Read `status`, `output`, and `error` from the final `mcp_call` item
+in your own response handler. This needs a build containing this change;
+Streamfold 0.1.21 ignores `mcp_call` items.
+
 Run `node --test examples/openai.test.mjs` without credentials for fragmented SSE
-decoding, concurrent calls, immutable previews, final arguments, errors,
-cancellation, and the executable against a local HTTP fixture. `pnpm typecheck`
-checks the example against `openai@7.47.0`. These checks do not make live model
-requests or establish a performance improvement. The example uses the public
+decoding, concurrent calls, remote MCP calls mixed with function calls,
+immutable previews, final arguments, errors, cancellation, and the executable
+against a local HTTP fixture. `pnpm typecheck` checks the example against
+`openai@7.47.0`. These checks do not make live model requests or establish a
+performance improvement. The example uses the public
 `streamfold/openai` adapter; it does not replace the SDK's own parser.
 
 ## OpenAI Chat Completions
