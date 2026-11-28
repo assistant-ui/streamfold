@@ -169,6 +169,130 @@ for (const status of ["failed", "incomplete"]) {
   });
 }
 
+const mcpItem = (id, fields) => ({
+  type: "mcp_call",
+  id,
+  name: "search_docs",
+  server_label: "docs",
+  arguments: "",
+  status: "in_progress",
+  ...fields,
+});
+const mcpEvents = [
+  {
+    type: "response.output_item.added",
+    output_index: 0,
+    item: { type: "mcp_list_tools", id: "list", server_label: "docs", tools: [] },
+  },
+  { type: "response.mcp_list_tools.completed", item_id: "list", output_index: 0 },
+  {
+    type: "response.output_item.done",
+    output_index: 0,
+    item: {
+      type: "mcp_list_tools",
+      id: "list",
+      server_label: "docs",
+      tools: [{ name: "search_docs", input_schema: { type: "object" } }],
+    },
+  },
+  { type: "response.output_item.added", output_index: 1, item: mcpItem("mcp") },
+  start("fn", 2),
+  {
+    type: "response.mcp_call_arguments.delta",
+    item_id: "mcp",
+    output_index: 1,
+    delta: '{"query":"rain',
+  },
+  delta("fn", '{"city":"Par', 2),
+  {
+    type: "response.mcp_call_arguments.delta",
+    item_id: "mcp",
+    output_index: 1,
+    delta: ' gear"}',
+  },
+  {
+    type: "response.mcp_call_arguments.done",
+    item_id: "mcp",
+    output_index: 1,
+    arguments: '{"query":"rain gear","limit":3}',
+  },
+  { type: "response.mcp_call.in_progress", item_id: "mcp", output_index: 1 },
+  { type: "response.mcp_call.failed", item_id: "mcp", output_index: 1 },
+  {
+    type: "response.output_item.done",
+    output_index: 1,
+    item: mcpItem("mcp", {
+      arguments: '{"query":"rain gear","limit":3}',
+      status: "failed",
+      error: { type: "mcp_tool_execution_error", content: [{ type: "text", text: "index down" }] },
+    }),
+  },
+  delta("fn", 'is"}', 2),
+  done("fn", '{"city":"Paris"}', 2),
+];
+
+test("OpenAI example previews remote MCP arguments beside function calls through the SDK decoder", async () => {
+  const { source } = await createStream(mcpEvents);
+  const updates = await collect(source);
+  assert.deepEqual(
+    updates.map(({ type, id }) => [type, id]),
+    [
+      ["start", "mcp"],
+      ["start", "fn"],
+      ["update", "mcp"],
+      ["update", "fn"],
+      ["update", "mcp"],
+      ["complete", "mcp"],
+      ["update", "fn"],
+      ["complete", "fn"],
+    ],
+  );
+  assert.deepEqual(updates[2].partialValue, { query: "rain" });
+  assert.ok(Object.isFrozen(updates[2].partialValue));
+  assert.deepEqual(
+    updates.filter(({ type }) => type === "complete").map(({ value }) => value),
+    [{ query: "rain gear", limit: 3 }, { city: "Paris" }],
+  );
+});
+
+test("OpenAI example surfaces response.incomplete during an MCP call without completing it", async () => {
+  const { source, isCancelled } = await createStream(
+    [
+      { type: "response.output_item.added", output_index: 0, item: mcpItem("mcp") },
+      {
+        type: "response.mcp_call_arguments.delta",
+        item_id: "mcp",
+        output_index: 0,
+        delta: '{"query":"rain',
+      },
+      {
+        type: "response.incomplete",
+        response: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } },
+      },
+    ],
+    { open: true },
+  );
+  const updates = [];
+  await assert.rejects(
+    async () => {
+      for await (const update of readToolInputs(source)) updates.push(update);
+    },
+    {
+      code: "INTEGRATION_ERROR",
+      eventType: "response.incomplete",
+      message: "OpenAI response incomplete: max_output_tokens",
+    },
+  );
+  assert.deepEqual(
+    updates.map(({ type, id }) => [type, id]),
+    [
+      ["start", "mcp"],
+      ["update", "mcp"],
+    ],
+  );
+  assert.equal(isCancelled(), true);
+});
+
 test("breaking the OpenAI example loop cancels the SDK response body", async () => {
   const { source, isCancelled } = await createStream(events, { open: true });
   for await (const update of readToolInputs(source)) {

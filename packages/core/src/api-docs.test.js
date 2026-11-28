@@ -101,6 +101,12 @@ const adapters = {
     delta: (text) => ({ type: "response.function_call_arguments.delta", item_id: id, delta: text }),
     close: (text) => [{ type: "response.function_call_arguments.done", item_id: id, arguments: text }],
   },
+  "OpenAI Responses, remote MCP": {
+    integration: openAI,
+    start: [{ type: "response.output_item.added", item: { type: "mcp_call", id } }],
+    delta: (text) => ({ type: "response.mcp_call_arguments.delta", item_id: id, delta: text }),
+    close: (text) => [{ type: "response.mcp_call_arguments.done", item_id: id, arguments: text }],
+  },
   "`defineAdapter`": {
     adapter: defineAdapter((event) => event.operations),
     start: [{ operations: [{ type: "start", id }] }],
