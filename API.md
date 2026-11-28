@@ -512,6 +512,25 @@ decoded failure details are available as the error's `cause`. Previously
 emitted completions are not retracted. The WebSocket `steered` incomplete reason
 is a normal handoff and remains ignored.
 
+It reads `function_call` items and remote MCP `mcp_call` items. MCP support is
+unreleased; Streamfold 0.1.21 ignores `mcp_call` items. An `mcp_call` follows the
+function-call lifecycle under its output item ID:
+`response.output_item.added` starts it, `response.mcp_call_arguments.delta`
+streams its arguments, and `response.mcp_call_arguments.done` completes it with
+the final `arguments`, even when they differ from the deltas. The MCP server
+runs the tool after that, so `response.mcp_call.in_progress`, `.completed`, and
+`.failed`, and the item's `output` and `error`, are the tool's outcome. A
+failed remote call does not fail the reader or retract its arguments, and
+other calls keep streaming. Read the outcome from the final `mcp_call` item
+if you show tool results. If an MCP call is still open when its
+`response.output_item.done` arrives, for example because it failed before
+`response.mcp_call_arguments.done`, it completes from that item's `arguments`.
+After `response.mcp_call_arguments.done`, that item event is ignored.
+`mcp_list_tools` items carry tool schemas,
+not call arguments. `mcp_approval_request` items carry complete arguments with
+no deltas to preview. Neither produces updates. `error`, `response.failed`,
+and terminal `response.incomplete` abort pending MCP calls like any other.
+
 `openAIChatCompletions` accepts `client.chat.completions.create({ ..., stream: true })`
 from the same import. `openAI` and the `createStructuredStream` alias continue
 to accept Responses events. The Chat Completions adapter requires Streamfold 0.1.20 or newer.
@@ -573,7 +592,7 @@ with `data.type === "model"` and dispatches `data.event` by the SDK's `source`:
 | Source | Argument lifecycle |
 | --- | --- |
 | `openai-chat-completions` | Emits the function call ID. Uses Chat Completions finish reasons and resets choice/tool indexes at each `response_done`. |
-| `openai-responses` | Emits the output item ID. The argument-done event supplies authoritative JSON. Pending arguments finalize under the Responses EOF rules at turn end or normal EOF. |
+| `openai-responses` | Emits the output item ID for function calls and hosted MCP calls, following the `openAI` rules. The argument-done event supplies authoritative JSON. Pending arguments finalize under the Responses EOF rules at turn end or normal EOF. |
 
 Use one integration per sequential Runner stream. Preserve its model turn
 boundaries. Run items, agent updates, text, and unknown sources produce no
@@ -668,6 +687,7 @@ finishes with the parsed argument text.
 | LangChain | None; EOF closes every call | Completes | `INCOMPLETE_JSON` | `{}` | `{}` | `{}` | `{}` |
 | assistant-ui | `tool-call-args-text-finish` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Responses | `response.function_call_arguments.done` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
+| OpenAI Responses, remote MCP | `response.mcp_call_arguments.done`, `response.output_item.done` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | `defineAdapter` | `{ type: "end" }` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | Mistral chat | `finishReason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Chat Completions | `finish_reason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
@@ -687,9 +707,10 @@ including early return, cancellation, errors, and normal EOF. Standalone
 adapters retain their documented `finish()` completion history.
 
 The OpenAI Responses adapter uses the final `arguments` from
-`response.function_call_arguments.done`, including when earlier deltas are
-missing or incomplete. Repeated completions for an inactive call ID are ignored;
-an explicit new start allows that ID to be reused.
+`response.function_call_arguments.done` or `response.mcp_call_arguments.done`,
+including when earlier deltas are missing or incomplete. Repeated completions
+for an inactive call ID are ignored; an explicit new start allows that ID to be
+reused.
 
 The Vercel adapter accepts both `streamText(...).fullStream` and
 `toUIMessageStream()`. Within SDK step boundaries (`start-step` / `finish-step`),
