@@ -82,7 +82,11 @@ export const createChatCompletionsHandler = ({
             tool.type !== "function"
           )
             continue;
-          const toolId = tool.id === placeholderId ? undefined : tool.id;
+          // Compatible servers send `id: null` or `id: ""` on continuation chunks.
+          const toolId =
+            tool.id === null || tool.id === "" || tool.id === placeholderId
+              ? undefined
+              : tool.id;
           let id = ids?.get(tool.index);
           if (id === undefined) {
             if (typeof toolId !== "string" || toolId.length === 0) {
@@ -107,7 +111,7 @@ export const createChatCompletionsHandler = ({
               "Chat Completions tool id changed; preserve each tool's id and index.",
             );
           }
-          if (tool.function?.arguments !== undefined) {
+          if (tool.function?.arguments != null) {
             if (finalTexts?.has(id))
               throw new Error(
                 "Chat Completions received arguments after a final object; send the object last.",
