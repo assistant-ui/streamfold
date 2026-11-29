@@ -13,6 +13,7 @@ import { mistralChat } from "./mistral.js";
 import { langchain } from "./langchain.js";
 import { openAI, openAIChatCompletions } from "./openai.js";
 import { openRouter } from "./openrouter.js";
+import { strands } from "./strands.js";
 import { vercelAI } from "./vercel-ai.js";
 
 const apiDoc = await readFile(new URL("../../../API.md", import.meta.url), "utf8");
@@ -63,6 +64,12 @@ const adapters = {
     start: [{ type: "toolcall_start", contentIndex: 0, partial: { content: [{ type: "toolCall", id }] } }],
     delta: (delta) => ({ type: "toolcall_delta", contentIndex: 0, delta }),
     close: () => [{ type: "toolcall_end", contentIndex: 0, toolCall: { id, arguments: {} } }],
+  },
+  Strands: {
+    integration: strands,
+    start: [{ type: "modelContentBlockStartEvent", start: { type: "toolUseStart", toolUseId: id, name: "weather" } }],
+    delta: (input) => ({ type: "modelContentBlockDeltaEvent", delta: { type: "toolUseInputDelta", input } }),
+    close: () => [{ type: "modelContentBlockStopEvent" }],
   },
   "AG-UI": {
     integration: agUI,

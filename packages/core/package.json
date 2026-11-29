@@ -64,6 +64,10 @@
       "types": "./src/openrouter.d.ts",
       "default": "./src/openrouter.js"
     },
+    "./strands": {
+      "types": "./src/strands.d.ts",
+      "default": "./src/strands.js"
+    },
     "./vercel-ai": {
       "types": "./src/vercel-ai.d.ts",
       "default": "./src/vercel-ai.js"

@@ -101,6 +101,7 @@ Streamfold includes isolated adapters for decoded SDK events:
 | `streamfold/gemini` | Gemini Interactions |
 | `streamfold/langchain` | LangChain message chunks |
 | `streamfold/pi` (unreleased) | Pi native `AssistantMessageEvent` tool calls |
+| `streamfold/strands` (unreleased) | Strands Agents `agent.stream()` and model stream tool inputs |
 | `streamfold/ag-ui` | AG-UI events |
 
 ```ts
