@@ -256,3 +256,29 @@ test("Gemini error events release pending calls and preserve failure details", (
     }
   }
 });
+
+test("Gemini rejects a step.start at an index whose function call has not completed", () => {
+  for (const events of [
+    [delta(0, '{"city":')],
+    [delta(0, '{"city":"Paris"}'), { event_type: "step.stop", index: 0 }],
+  ]) {
+    const pool = createStructuredStreamPool();
+    const diagnostics = [];
+    const stream = gemini(pool, { onDiagnostic: (event) => diagnostics.push(event) });
+    stream.push(start(0, "first"));
+    for (const event of events) stream.push(event);
+    let failure;
+    assert.throws(() => stream.pushAll(start(0, "second")), (error) => {
+      failure = error;
+      assert.equal(error.code, "INTEGRATION_ERROR");
+      assert.equal(error.adapter, "gemini");
+      assert.equal(error.eventType, "step.start");
+      assert.match(error.message, /index 0 of function call first/);
+      return true;
+    });
+    assert.equal(pool.size, 0);
+    assert.throws(() => stream.push({ event_type: "interaction.completed" }), (error) => error === failure);
+    assert.throws(() => stream.finish(), (error) => error === failure);
+    assert.deepEqual(diagnostics.map(({ code }) => code), ["STREAM_ERROR"]);
+  }
+});

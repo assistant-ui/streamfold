@@ -21,6 +21,11 @@ export const cohere = (pool = createStructuredStreamPool(), options) => {
           calls.unmatched("Tool call start has no index");
           return undefined;
         }
+        if (idsByIndex.has(event.index)) {
+          throw new Error(
+            `Cohere tool-call-start reused index ${event.index} while tool call ${idsByIndex.get(event.index)} is open; use one integration per response and pass its events in order.`,
+          );
+        }
         const id = tool?.id;
         if (id !== undefined) idsByIndex.set(event.index, id);
         const initial = tool?.function?.arguments ?? "";
@@ -37,10 +42,12 @@ export const cohere = (pool = createStructuredStreamPool(), options) => {
       }
       if (event.type === "tool-call-end") {
         const id = idsByIndex.get(event.index);
-        if (id !== undefined) {
-          idsByIndex.delete(event.index);
-          return calls.complete(id, emptyArguments.finalChunk(id));
+        if (id === undefined) {
+          calls.unmatched("Tool call end has no matching tool call index");
+          return undefined;
         }
+        idsByIndex.delete(event.index);
+        return calls.complete(id, emptyArguments.finalChunk(id));
       }
       return undefined;
     },
