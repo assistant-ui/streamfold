@@ -52,7 +52,8 @@ createStructuredStreamPool({ maxBytes: NaN, maxDepth: -1, snapshots: "bad" });
 // snapshots must be "live" or "immutable" (received "bad")
 ```
 
-The error is a `RangeError` when every problem is an out-of-range limit and a
+The error is a `RangeError` when every problem is a numeric limit, including a
+value of the wrong type such as `"1024"`, `true`, `null`, or `{}`, and a
 `TypeError` otherwise. Options must be an object or `undefined`; `null` and
 other values fail the same way. Scanners check `maxBytes`, `maxDepth`, and
 `snapshots`; pools and adapters also check `maxActiveStreams`. Other keys are
@@ -456,7 +457,9 @@ composable integration value:
 The Pi integration accepts native `AssistantMessageEvent` streams. It reads
 the call ID at `partial.content[contentIndex]` on `toolcall_start` and routes
 each `toolcall_delta` to that call. If a provider supplies the ID late, the
-first visible value for that call arrives at `toolcall_end`. The end event's
+first visible value for that call arrives at `toolcall_end`. That call
+completes even when its ID repeats one completed earlier in the message, as it
+does when the ID is known at `toolcall_start`. The end event's
 `toolCall.arguments` replaces the preview, including when no delta arrived.
 Pi's `argumentsError`, an `error` event (including `aborted`), a `length`
 ending, or an open call at `done` or EOF fails the read. A tool completion
@@ -519,13 +522,16 @@ function-call lifecycle under its output item ID:
 streams its arguments, and `response.mcp_call_arguments.done` completes it with
 the final `arguments`, even when they differ from the deltas. The MCP server
 runs the tool after that, so `response.mcp_call.in_progress`, `.completed`, and
-`.failed`, and the item's `output` and `error`, are the tool's outcome. A
-failed remote call does not fail the reader or retract its arguments, and
-other calls keep streaming. Read the outcome from the final `mcp_call` item
-if you show tool results. If an MCP call is still open when its
+`.failed`, and the item's `output` and `error`, are the tool's outcome. Once
+its arguments are complete, a failed remote call does not fail the reader or
+retract them, and other calls keep streaming. Read the outcome from the final
+`mcp_call` item if you show tool results. If an MCP call is still open when its
 `response.output_item.done` arrives, for example because it failed before
-`response.mcp_call_arguments.done`, it completes from that item's `arguments`.
-After `response.mcp_call_arguments.done`, that item event is ignored.
+`response.mcp_call_arguments.done`, it completes from that item's `arguments`,
+which are checked like any final arguments: cut-off JSON such as
+`{"query":"Pa` fails the reader with `INCOMPLETE_JSON` and aborts the other
+pending calls. After `response.mcp_call_arguments.done`, that item event is
+ignored.
 `mcp_list_tools` items carry tool schemas,
 not call arguments. `mcp_approval_request` items carry complete arguments with
 no deltas to preview. Neither produces updates. `error`, `response.failed`,
@@ -549,8 +555,11 @@ for await (const update of readStructured(chunks, {
 
 Create one integration per Chat Completions request. It correlates function
 arguments by choice and tool index and emits the provider's call ID. The first
-chunk for each function must carry a nonempty, unique ID. Conflicting IDs,
-invalid indices, and tool data after a finished choice fail the stream.
+chunk for each function must carry a nonempty, unique ID. Later chunks may omit
+the ID or send `null` or `""`, as some OpenAI-compatible servers do; the function
+keeps its first ID. `function.arguments: null` adds no argument text. A
+different nonempty ID, a reused ID, invalid indices, and tool data after a
+finished choice fail the stream.
 Use `pushAll` or `readStructured` to retain every update in multi-tool chunks.
 
 A choice completes only on `finish_reason: "tool_calls"` or `"stop"`, after any
@@ -819,9 +828,9 @@ For Mistral chat, pass the stream returned by `await client.chat.stream(...)`
 to `readStructured` with `integration: mistralChat`. The unreleased
 `streamfold/mistral` entry accepts decoded `MistralChatEvent` frames. It reads
 `frame.data.choices` and tracks each function by choice and tool index. A new
-pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder can
-continue a known pair, as can its original ID. Conflicting IDs or reuse at
-another pair fail with `INTEGRATION_ERROR`.
+pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder or an
+empty ID can continue a known pair, as can its original ID. Conflicting IDs or
+reuse at another pair fail with `INTEGRATION_ERROR`.
 
 String arguments stream as deltas. A whole argument object supersedes earlier
 deltas and seals the call's arguments. The adapter emits its final value on
@@ -838,7 +847,11 @@ For Cohere v2, pass `client.chatStream(...)` from `CohereClientV2` to
 `readStructured` with `integration: cohere`. Both the SDK's camelCase
 `toolCalls` payloads and decoded wire `tool_calls` payloads are accepted.
 Calls are correlated by index and expose the tool-call ID. They finish at
-`tool-call-end` or EOF. A call with no argument text completes as `{}` at
+`tool-call-end` or EOF. A `tool-call-start` at an index whose call has not
+reached `tool-call-end` fails with `INTEGRATION_ERROR` and aborts pending
+calls, so no fragment reaches the wrong call. A `tool-call-delta` or
+`tool-call-end` with no started call at its index is ignored and emits
+`UNMATCHED_TOOL_EVENT`. A call with no argument text completes as `{}` at
 `tool-call-end`; at EOF without it, the reader fails with `INTEGRATION_ERROR`
 and aborts pending calls. Text
 and tool-plan events are ignored; malformed JSON and generation error messages
@@ -882,6 +895,9 @@ A `step.start` without `arguments` (or with `null` or `""`) has no placeholder:
 the call completes only from argument text, and with none it fails with
 `EMPTY_INPUT`, even after `step.stop`.
 Calls finalize at `interaction.completed`, `interaction.complete`, or EOF.
+A function-call `step.start` that reuses the index of a call not yet
+finalized, even after that call's `step.stop`, fails with `INTEGRATION_ERROR`
+and aborts pending calls.
 At EOF, a call with no argument text completes as `{}` only after its
 `step.stop`; otherwise `finish()` and `readStructured` fail with
 `INTEGRATION_ERROR` (with the call's `id`) and abort pending calls.

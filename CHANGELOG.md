@@ -13,16 +13,43 @@
   LangGraph example adds `readRunToolInputs`, which reads every model call of a
   v3 run at the same time. Integration errors from these events now report
   their `eventType`.
+- **Behavior change:** Cohere and Gemini fail with `INTEGRATION_ERROR` when a
+  tool call starts at an index whose call is still open: a Cohere
+  `tool-call-start` before that index's `tool-call-end`, or a Gemini
+  function-call `step.start` before the interaction completes. Previously the
+  new call replaced the open one, so the open call's remaining fragments went
+  to the new call. That failed with a parse error such as `UNEXPECTED_TOKEN`,
+  or, when the fragments happened to parse, completed the wrong call with no
+  error. Pi already rejected this shape.
+- A Cohere `tool-call-end` with no started call at its index now emits
+  `UNMATCHED_TOOL_EVENT`, as AG-UI does for an unknown `TOOL_CALL_END`.
+  Previously it was ignored without a diagnostic.
+- Complete a Pi tool call whose ID arrives late, at `toolcall_end`, when that
+  ID repeats one completed earlier in the same message. Previously the call
+  was dropped without an error; it now completes as it does when the ID is
+  known at `toolcall_start`.
+- Accept continuation chunks from OpenAI-compatible servers in
+  `openAIChatCompletions`. A later chunk for a started tool may send
+  `id: null` or `id: ""`, and the tool keeps its first ID, as it does when the
+  ID is omitted. `function.arguments: null` adds no argument text. Previously
+  these chunks failed with `INTEGRATION_ERROR` and `INVALID_CHUNK`. A different
+  nonempty ID, a first chunk without an ID, and a reused ID still fail.
+  `openAIAgents`, `openRouter`, and `mistralChat` share this handler.
 - Add a tested example for Claude on Amazon Bedrock
   `InvokeModelWithResponseStream`. Each `chunk.bytes` is an Anthropic Messages
   stream event, so `examples/bedrock-invoke-claude.mjs` decodes it and reuses
   `streamfold/anthropic`; partial tool input such as `{ city: "San Fran" }`
-  appears before the JSON closes. `streamfold/bedrock` still reads
-  ConverseStream only, and no subpath was added.
+  appears before the JSON closes. A chunk without `bytes`, or whose bytes
+  aren't UTF-8 JSON, fails the read with `INTEGRATION_ERROR` and a
+  `STREAM_ERROR` diagnostic and discards pending inputs, like an Anthropic
+  `error` event. `streamfold/bedrock` still reads ConverseStream only, and no
+  subpath was added.
 - Add a LangGraph example that reads `streamMode: "messages"` with one
   `langchain()` reader per model call. Parallel nodes that each start a tool
   call at index 0 no longer close or receive each other's arguments, as they
-  do when one reader reads the whole stream.
+  do when one reader reads the whole stream. Its `langGraphMessages()` reader
+  follows the custom adapter contract: invalid options throw when it is
+  created, and `pushAll` throws after `finish()` or `dispose()`.
 - Read OpenAI Responses remote MCP tool calls through `streamfold/openai`.
   `mcp_call` items now stream argument previews from
   `response.mcp_call_arguments.delta` and complete on

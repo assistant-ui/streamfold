@@ -814,3 +814,73 @@ test("v3: a model that doesn't stream completes tool_call blocks from their args
   assert.deepEqual(fieldOnly.events.map((event) => event.event), ["message-start", "message-finish"]);
   assert.deepEqual(fieldOnly.updates, []);
 });
+
+const toolMessage = (id, chunks) => [
+  new AIMessageChunk({ id, content: "", tool_call_chunks: chunks }),
+  { langgraph_node: "agent" },
+];
+
+test("a finished reader finishes once and rejects later messages", () => {
+  const inputs = langGraphMessages();
+  inputs.pushAll(toolMessage("msg_paris", [start("call_paris", "weather")]));
+  inputs.pushAll(toolMessage("msg_paris", [args('{"city":"Paris"}')]));
+  assert.deepEqual(
+    inputs.finish().map(({ type, id, value }) => [type, id, value]),
+    [["complete", "call_paris", { city: "Paris" }]],
+  );
+  assert.deepEqual(inputs.finish(), []);
+  assert.throws(
+    () => inputs.pushAll(toolMessage("msg_tokyo", [start("call_tokyo", "weather")])),
+    /reader was finished; call `langGraphMessages\(\)` for a new one/,
+  );
+  assert.equal(inputs.size, 0);
+  inputs.dispose();
+  assert.deepEqual(inputs.finish(), []);
+});
+
+test("a disposed reader rejects messages and finish, and disposing twice is safe", () => {
+  const inputs = langGraphMessages();
+  inputs.pushAll(toolMessage("msg_paris", [start("call_paris", "weather"), args('{"city":"Pa')]));
+  assert.equal(inputs.size, 1);
+  inputs.dispose();
+  inputs.dispose();
+  assert.equal(inputs.size, 0);
+  const disposed = /reader was disposed; call `langGraphMessages\(\)` for a new one/;
+  assert.throws(
+    () => inputs.pushAll(toolMessage("msg_tokyo", [start("call_tokyo", "weather")])),
+    disposed,
+  );
+  assert.throws(() => inputs.finish(), disposed);
+  assert.equal(inputs.size, 0);
+
+  const unused = langGraphMessages();
+  unused.dispose();
+  assert.throws(() => unused.pushAll(toolMessage("msg", [])), disposed);
+});
+
+test("invalid options throw when the reader is created, even for a text-only stream", async () => {
+  for (const [options, ErrorClass] of [
+    [{ maxBytes: 0 }, RangeError],
+    [{ maxActiveStreams: "8" }, RangeError],
+    [{ snapshots: "frozen" }, TypeError],
+    [null, TypeError],
+  ]) {
+    assert.throws(() => langGraphMessages(options), (error) => {
+      assert.ok(error instanceof ErrorClass);
+      assert.equal(error.code, "INVALID_OPTIONS");
+      return true;
+    });
+  }
+  const textOnly = [[new AIMessageChunk({ id: "msg", content: "Sunny" }), { langgraph_node: "agent" }]];
+  await assert.rejects(
+    Array.fromAsync(readStructured(textOnly, { adapter: langGraphMessages, limits: { maxBytes: 0 } })),
+    { code: "INVALID_OPTIONS", message: /maxBytes must be an integer between 1 and 4294967295 \(received 0\)/ },
+  );
+
+  // Valid limits still reach each model call's pool.
+  const limited = langGraphMessages({ maxBytes: 2 });
+  assert.throws(
+    () => limited.pushAll(toolMessage("msg", [start("call_paris", "weather"), args("true")])),
+    { code: "MAX_BYTES_EXCEEDED" },
+  );
+});

@@ -6,7 +6,7 @@ import {
   ModelStreamErrorException,
   ThrottlingException,
 } from "@aws-sdk/client-bedrock-runtime";
-import { readStructured } from "streamfold";
+import { createStructuredStreamPool, isStructuredStreamError, readStructured } from "streamfold";
 import { bedrock } from "streamfold/bedrock";
 import { bedrockInvokeClaude, readToolInputs } from "./bedrock-invoke-claude.mjs";
 
@@ -15,16 +15,15 @@ const header = (value) => ({ type: "string", value });
 
 // Bedrock wraps each Claude stream event in a `chunk` event. Its JSON body
 // carries the Anthropic event as base64 `bytes`, which the SDK decodes.
-const chunk = (event) => ({
+const chunkBody = (body) => ({
   headers: {
     ":message-type": header("event"),
     ":event-type": header("chunk"),
     ":content-type": header("application/json"),
   },
-  body: encoder.encode(
-    JSON.stringify({ bytes: Buffer.from(JSON.stringify(event)).toString("base64") }),
-  ),
+  body: encoder.encode(JSON.stringify(body)),
 });
+const chunk = (event) => chunkBody({ bytes: Buffer.from(JSON.stringify(event)).toString("base64") });
 const exception = (type, payload) => ({
   headers: {
     ":message-type": header("exception"),
@@ -329,25 +328,76 @@ test("the final chunk's invocation metrics reach the caller without affecting to
   assert.equal(reader.pool.size, 0);
 });
 
-test("a chunk without bytes fails the reader with a fix", async (t) => {
-  const malformed = { ...chunk(messageStart), body: encoder.encode("{}") };
-  const { response } = await invoke(t, [messageStart, toolStart(0, "toolu_weather"), malformed]);
-  const reader = readWithPool(response.body);
+// Chunks the SDK delivers but the example can't decode into an Anthropic event.
+const undecodable = [
+  ["no bytes", chunkBody({}), TypeError, /InvokeModelWithResponseStreamCommand/],
+  ["bytes that aren't JSON", chunkBody({ bytes: Buffer.from("{nope").toString("base64") }), SyntaxError, /JSON/],
+  ["bytes that aren't UTF-8", chunkBody({ bytes: Buffer.from([0xff]).toString("base64") }), TypeError, /utf-8/],
+];
+
+test("a chunk without bytes fails the reader with a fix and a STREAM_ERROR diagnostic", async (t) => {
+  const { response } = await invoke(t, [messageStart, toolStart(0, "toolu_weather"), chunkBody({})]);
+  const diagnostics = [];
+  const reader = readWithPool(response.body, { onDiagnostic: (diagnostic) => diagnostics.push(diagnostic) });
   const updates = [];
+  let failure;
   await assert.rejects(
     async () => {
       for await (const update of reader.updates) updates.push(update.type);
     },
     (error) => {
-      assert.ok(error instanceof TypeError);
-      assert.match(error.message, /InvokeModelWithResponseStreamCommand/);
-      assert.deepEqual(error.cause, { chunk: {} });
+      failure = error;
+      assert.equal(error.code, "INTEGRATION_ERROR");
+      assert.equal(error.adapter, "anthropic");
+      assert.match(error.message, /Pass `response.body` from `InvokeModelWithResponseStreamCommand`/);
+      assert.ok(error.cause instanceof TypeError);
+      assert.deepEqual(error.cause.cause, { chunk: {} });
       return true;
     },
   );
   assert.deepEqual(updates, ["start"]);
+  assert.deepEqual(diagnostics.map(({ code, error }) => [code, error]), [["STREAM_ERROR", failure]]);
   assert.equal(reader.pool.size, 0);
 });
+
+for (const [name, malformed, CauseClass, message] of undecodable) {
+  test(`a chunk with ${name} fails the integration like any other stream error`, async (t) => {
+    const { response } = await invoke(t, [
+      messageStart,
+      toolStart(0, "toolu_weather"),
+      inputJson(0, '{"city":"Pa'),
+      malformed,
+      inputJson(0, 'ris"}'),
+      blockStop(0),
+    ]);
+    const parts = await Array.fromAsync(response.body);
+    const pool = createStructuredStreamPool();
+    const diagnostics = [];
+    const stream = bedrockInvokeClaude(pool, { onDiagnostic: (diagnostic) => diagnostics.push(diagnostic) });
+    const types = parts.slice(0, 3).flatMap((part) => stream.pushAll(part).map(({ type }) => type));
+    assert.deepEqual(types, ["start", "update"]);
+    assert.deepEqual(pool.activeIds, ["toolu_weather"]);
+
+    let failure;
+    assert.throws(() => stream.pushAll(parts[3]), (error) => {
+      failure = error;
+      assert.ok(isStructuredStreamError(error));
+      assert.equal(error.code, "INTEGRATION_ERROR");
+      assert.equal(error.adapter, "anthropic");
+      assert.equal(error.eventType, "error");
+      assert.ok(error.cause instanceof CauseClass);
+      assert.match(error.message, message);
+      return true;
+    });
+    assert.deepEqual(diagnostics.map(({ code, error }) => [code, error]), [["STREAM_ERROR", failure]]);
+    assert.deepEqual(pool.activeIds, []);
+    // The integration is finished: later events and finish() rethrow the same failure.
+    for (const part of parts.slice(4)) assert.throws(() => stream.pushAll(part), (error) => error === failure);
+    assert.throws(() => stream.push(parts[4]), (error) => error === failure);
+    assert.throws(() => stream.finish(), (error) => error === failure);
+    assert.deepEqual(pool.activeIds, []);
+  });
+}
 
 test("aborting a pending read rejects with the caller's reason and aborts the request", { timeout: 2000 }, async (t) => {
   const controller = new AbortController();

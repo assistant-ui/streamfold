@@ -172,13 +172,20 @@ try {
 }
 ```
 
+`langGraphMessages()` follows the custom adapter contract in
+[API.md](../API.md#custom-adapters). Invalid options such as `{ maxBytes: 0 }`
+throw `INVALID_OPTIONS` when you call it, even if the stream turns out to be
+text-only. After `finish()`, a second `finish()` returns `[]`; after
+`finish()` or `dispose()`, `pushAll` throws.
+
 Run `node --test examples/langgraph.test.mjs` without credentials. The tests
 build real `@langchain/langgraph` 1.7.5 graphs whose nodes call a scripted
 `BaseChatModel`, not a provider integration. It streams `AIMessageChunk` tool
 call chunks in a fixed interleaving. The tests cover interleaved index-0 calls
 from parallel nodes, two tool calls in one message, a repeated provider message
 ID, two model calls in one node, a node that fails mid-call, abort, early exit,
-and a multi-mode stream, and check that no parser stays active. `pnpm
+and a multi-mode stream, and check that no parser stays active. Others check
+invalid options and a finished or disposed reader. `pnpm
 typecheck` checks the example against LangGraph's stream types. The
 messages-mode helpers use only published APIs, and their split tests also pass
 against `streamfold@0.1.21`. No live model request was made.
@@ -613,7 +620,12 @@ ignored. Consume the SDK stream once: if you also need text or metrics, decode
 The SDK throws mid-stream exceptions from its iterator as its own classes, such
 as `ThrottlingException` and `ModelStreamErrorException`. The reader rethrows
 them unchanged and discards pending inputs; completed inputs are not retracted.
-A chunk without `bytes` fails with a `TypeError`.
+A chunk without `bytes`, or whose bytes aren't UTF-8 JSON, fails the
+integration like an Anthropic `error` event: the read rejects with
+`code: "INTEGRATION_ERROR"`, `adapter: "anthropic"`, and `eventType: "error"`,
+`onDiagnostic` receives `STREAM_ERROR`, and pending inputs are discarded. The
+decoding `TypeError` or `SyntaxError` is the error's `cause`. A manual
+`bedrockInvokeClaude` stream then rethrows that error from every later call.
 
 Pass the same signal to `client.send` and the reader. Aborting during a pending
 read rejects with the signal's reason and aborts the request. Breaking out of
@@ -626,8 +638,9 @@ It sends requests through `@aws-sdk/client-bedrock-runtime` 3.1161.0 with an
 offline request handler that returns event-stream bytes, so the SDK's own
 deserializer runs. It covers one call in fragments, text before a call, two
 calls, mid-stream `throttlingException` and `modelStreamErrorException`, the
-final metrics chunk, a chunk without bytes, aborting a pending read, and leaving
-early; each ends with no streams left in the pool. `pnpm typecheck` checks the
+final metrics chunk, chunks without bytes or with bytes that aren't UTF-8 JSON,
+aborting a pending read, and leaving early; each ends with no streams left in
+the pool. `pnpm typecheck` checks the
 example against the SDK's `ResponseStream` type. No live Bedrock request was
 made.
 
