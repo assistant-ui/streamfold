@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Read LangChain stream events with `langchainStreamEvents` from
+  `streamfold/langchain`. It reads each `run.messages` handle from LangGraph's
+  `graph.streamEvents(input, { version: "v3" })`, or one chat model's
+  `streamEvents()`. Previously these events gave no updates and a
+  `NO_TOOL_EVENTS` diagnostic. `tool-call-delta` slices append; `block-delta`
+  snapshots append what they add and fail when they rewrite earlier text. A
+  call completes at its `content-block-finish`. `invalid_tool_call`, an `error`
+  event, and a call left open at `message-finish` or EOF fail the read. The
+  LangGraph example adds `readRunToolInputs`, which reads every model call of a
+  v3 run at the same time. Integration errors from these events now report
+  their `eventType`.
 - Add a tested example for Claude on Amazon Bedrock
   `InvokeModelWithResponseStream`. Each `chunk.bytes` is an Anthropic Messages
   stream event, so `examples/bedrock-invoke-claude.mjs` decodes it and reuses

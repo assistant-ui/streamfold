@@ -1,5 +1,5 @@
 import { createStructuredStreamPool, readStructured } from "streamfold";
-import { langchain } from "streamfold/langchain";
+import { langchain, langchainStreamEvents } from "streamfold/langchain";
 
 /**
  * One `[message, metadata]` tuple from `graph.stream(input, { streamMode: "messages" })`.
@@ -131,4 +131,98 @@ export function readToolInputs(messages, { signal } = {}) {
       signal,
     })
   );
+}
+
+/**
+ * One model call from `run.messages`, where
+ * `run = await graph.streamEvents(input, { version: "v3" })`.
+ * @typedef {AsyncIterable<import("streamfold/langchain").LangChainStreamEvent> & {
+ *   readonly node?: string | undefined,
+ *   readonly namespace?: readonly string[] | undefined,
+ * }} ModelCallHandle
+ * @typedef {{
+ *   readonly node: string | undefined,
+ *   readonly namespace: readonly string[] | undefined,
+ * }} RunCall
+ * @typedef {import("streamfold").StructuredStreamLifecycleUpdate<string> & RunCall} RunCallUpdate
+ */
+
+/**
+ * Reads tool inputs from every model call in a LangGraph v3 run. Each
+ * `run.messages` handle is one model call, so it gets its own
+ * `langchainStreamEvents()` reader and pool. Handles are read at the same time,
+ * so parallel nodes stream together, and each call completes at its
+ * `content-block-finish` instead of at the end of the run.
+ *
+ * Pass the signal you gave `streamEvents`, and abort it if you leave the loop
+ * early: in LangGraph 1.7.5, `run.abort()` doesn't stop the graph. A failed
+ * read stops the other readers but not the graph.
+ *
+ * @param {{ readonly messages: AsyncIterable<ModelCallHandle> }} run
+ * @param {{
+ *   signal?: AbortSignal | undefined,
+ *   integration?: import("streamfold").BatchStructuredStreamIntegration<
+ *     import("streamfold/langchain").LangChainStreamEvent
+ *   > | undefined,
+ * }} [options] `integration` replaces `langchainStreamEvents`, for example to wrap it.
+ * @returns {AsyncGenerator<RunCallUpdate, void, unknown>}
+ */
+export async function* readRunToolInputs(run, { signal, integration = langchainStreamEvents } = {}) {
+  // Stops every reader when one fails or the caller leaves the loop.
+  const stop = new AbortController();
+  const readSignal = signal === undefined ? stop.signal : AbortSignal.any([signal, stop.signal]);
+  /** @type {RunCallUpdate[]} */
+  const ready = [];
+  /** @type {{ error: unknown } | undefined} */
+  let failure;
+  // The `run.messages` loop, plus one per model call still being read.
+  let pending = 1;
+  let wake = () => {};
+  const done = () => {
+    pending -= 1;
+    wake();
+  };
+  /** @param {unknown} error */
+  const fail = (error) => {
+    failure ??= { error };
+    stop.abort(error);
+    done();
+  };
+  /** @param {ModelCallHandle} message */
+  const read = async (message) => {
+    const { node, namespace } = message;
+    for await (const update of readStructured(message, {
+      integration,
+      limits: { snapshots: "immutable" },
+      signal: readSignal,
+    })) {
+      ready.push({ ...update, node, namespace });
+      wake();
+    }
+  };
+  (async () => {
+    for await (const message of run.messages) {
+      if (stop.signal.aborted) return;
+      pending += 1;
+      read(message).then(done, fail);
+    }
+  })().then(done, fail);
+
+  try {
+    while (true) {
+      const update = ready.shift();
+      if (update !== undefined) {
+        yield update;
+        continue;
+      }
+      if (failure !== undefined) throw failure.error;
+      if (pending === 0) return;
+      await new Promise((resolve) => {
+        wake = () => resolve(undefined);
+      });
+    }
+  } finally {
+    // Readers still waiting on a handle release their parsers.
+    stop.abort();
+  }
 }

@@ -449,7 +449,7 @@ composable integration value:
 | `streamfold/cohere` | `cohere` |
 | `streamfold/bedrock` | `bedrock` |
 | `streamfold/gemini` | `gemini` |
-| `streamfold/langchain` | `langchain` |
+| `streamfold/langchain` | `langchain` (message chunks), `langchainStreamEvents` (stream events, unreleased) |
 | `streamfold/pi` (unreleased) | `pi` |
 | `streamfold/ag-ui` | `agUI` |
 
@@ -640,6 +640,61 @@ Use one LangChain integration per model call. LangGraph's
 use index 0; [`examples/langgraph.mjs`](examples/langgraph.mjs) routes each
 message ID to its own integration and pool.
 
+#### LangChain stream events (unreleased)
+
+`langchainStreamEvents` from `streamfold/langchain` reads `@langchain/core`'s
+`ChatModelStreamEvent`s: one handle from LangGraph's
+`graph.streamEvents(input, { version: "v3" })` `run.messages`, or one chat
+model's `streamEvents()` stream. Streamfold 0.1.21 does not export it.
+`langchain` and the `createStructuredStream` alias still read message chunks,
+which give no updates for these events.
+
+```ts
+import { readStructured } from "streamfold";
+import { langchainStreamEvents } from "streamfold/langchain";
+
+const run = await graph.streamEvents(input, { version: "v3", signal });
+for await (const message of run.messages) {
+  for await (const update of readStructured(message, {
+    integration: langchainStreamEvents,
+    signal,
+  })) {
+    renderToolInput(message.node, update.id, update.partialValue);
+  }
+}
+```
+
+Each handle is one model call, so give each its own integration. Reading
+handles one after another is correct, but a parallel node's previews then wait
+until the previous call ends. [`examples/langgraph.mjs`](examples/langgraph.mjs)
+reads them at the same time. LangGraph's `run.messages` needs
+`@langchain/langgraph` 1.3.0 or newer.
+
+- A `content-block-start` with a `tool_call_chunk` block starts a call. Its
+  `id` must be nonempty and unique within the model call.
+- A `tool-call-delta` appends its `args`. A `block-delta` carries a snapshot of
+  the arguments so far: the text beyond what was already received is appended,
+  and a repeated snapshot changes nothing. A snapshot that rewrites earlier
+  text fails, because that text has already been shown. A block can't mix the
+  two forms. Core's chunk conversion sends slices from `@langchain/core` 1.3.0;
+  earlier versions, and LangGraph's events for a message that wasn't streamed,
+  send snapshots.
+- A `content-block-finish` with a `tool_call` completes the call from the
+  streamed text. If no argument text arrived, it completes from the finished
+  `args` object.
+- `invalid_tool_call`, an `error` event, and a call still open at
+  `message-finish` or EOF fail the read with `INTEGRATION_ERROR` and abort
+  every pending call. An `error` event's `message` becomes the error message,
+  and the event is its `cause`. Previously emitted completions are not
+  retracted.
+- Text, reasoning, usage, and server tool call blocks are ignored.
+
+The `@langchain/core` releases checked, a sample from 1.1.43 through 1.5.1,
+finish a call with no argument text as `invalid_tool_call`, and with 1.4.1 and
+1.5.1 the message leaves it out of `tool_calls`. A no-argument tool call
+therefore fails the read; the graph won't run it either. In LangGraph 1.7.5, `run.abort()` does not stop the
+graph. Pass a `signal` to `streamEvents` and abort that instead.
+
 The Bedrock, Cohere, AG-UI, and Vercel adapters follow the same rule: a call
 that ends with omitted, empty, or whitespace-only argument text completes as
 `{}` once its closing event arrives. If the stream ends before that event, the
@@ -656,9 +711,9 @@ Completions still rejects empty arguments, as described above.
 
 A closed JSON value can't grow, so a call whose argument text already forms
 complete JSON needs no closing event. When the source ends (`finish()`, or the
-end of a `readStructured` source), every adapter except Pi, Mistral chat, OpenRouter chat, and
-OpenAI Chat Completions (including its Runner path) finalizes each open call from the
-argument text it has received:
+end of a `readStructured` source), every adapter except Pi, Mistral chat, OpenRouter chat,
+LangChain stream events, and OpenAI Chat Completions (including its Runner path)
+finalizes each open call from the argument text it has received:
 
 - Complete JSON, such as `{"city":"SF"}`, completes.
 - Incomplete JSON, such as `{"city":"S`, fails with `INCOMPLETE_JSON`.
@@ -669,7 +724,8 @@ argument text it has received:
   event, so EOF closes its calls.
 
 OpenAI Chat Completions requires a successful `finish_reason`. OpenRouter and
-Mistral chat require a successful `finishReason`. Pi requires `toolcall_end`.
+Mistral chat require a successful `finishReason`. Pi requires `toolcall_end`,
+and LangChain stream events require `content-block-finish`.
 For these adapters, EOF with an open call fails with `INTEGRATION_ERROR` even
 when the argument text is complete JSON. Every failure aborts the adapter's
 pending calls.
@@ -690,6 +746,7 @@ finishes with the parsed argument text.
 | Vercel `fullStream` | `tool-input-end`, `tool-call` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | Vercel UI stream | `tool-input-end`, `tool-input-available` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | LangChain | None; EOF closes every call | Completes | `INCOMPLETE_JSON` | `{}` | `{}` | `{}` | `{}` |
+| LangChain stream events | `content-block-finish` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` |
 | assistant-ui | `tool-call-args-text-finish` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Responses | `response.function_call_arguments.done` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Responses, remote MCP | `response.mcp_call_arguments.done`, `response.output_item.done` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
@@ -697,6 +754,11 @@ finishes with the parsed argument text.
 | Mistral chat | `finishReason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Chat Completions | `finish_reason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenRouter chat | `finishReason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
+
+The LangChain stream events row closes each call the way `@langchain/core`
+does: argument text that doesn't parse as JSON, including none or whitespace,
+finishes as `invalid_tool_call`. A producer that finishes such a call as a
+`tool_call` with an `args` object completes it from that object instead.
 
 Arguments a provider supplies whole, such as Gemini's nonempty `step.start`
 arguments, Vercel's `tool-call` input, or OpenAI's `.done` arguments, follow
