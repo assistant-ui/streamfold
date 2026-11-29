@@ -59,6 +59,10 @@ The unreleased `streamfold/openai-agents` entry accepts a streamed Runner result
 from `@openai/agents` 0.22.0. Use `readStructured(run, { integration: openAIAgents })`
 for Chat Completions or Responses function arguments.
 
+The unreleased `streamfold/strands` entry accepts `agent.stream()` from
+`@strands-agents/sdk` 1.27.0, or a model's raw `stream()`. Use
+`readStructured(agent.stream(prompt), { integration: strands })` for tool input.
+
 To opt into assistant-stream's shared parser, import
 `initializeAssistantStream` and `disableAssistantStream` from
 `streamfold/assistant-ui`. Check the initializer's boolean result; it returns

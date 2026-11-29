@@ -6,15 +6,16 @@ validate a tool schema, or execute tools. A host parser hook is a separate
 integration point.
 
 This matrix records the pinned SDK versions and local evidence checked on
-2026-11-18, with Mistral chat, the Agents Runner, and OpenRouter checked on 2026-11-25. No live model
-request was made for this review. Fixture compatibility does not guarantee
-support for every model or future SDK version.
+2026-11-18, with Mistral chat, the Agents Runner, and OpenRouter checked on 2026-11-25 and
+Strands Agents on 2026-11-29. No live model request was made for this review.
+Fixture compatibility does not guarantee support for every model or future SDK
+version.
 
 ## Event adapters
 
 Nine adapter subpaths shipped by Streamfold 0.1.19. The additional Chat
-Completions export requires 0.1.20 or newer. The five new entries (Pi, OpenAI Agents, OpenRouter, Mistral chat,
-and LangChain stream events) are unreleased and absent from 0.1.21. SDKs remain application dependencies.
+Completions export requires 0.1.20 or newer. The six new entries (Pi, OpenAI Agents, OpenRouter, Mistral chat,
+LangChain stream events, and Strands Agents) are unreleased and absent from 0.1.21. SDKs remain application dependencies.
 
 | Event source | Import | SDK tested | Evidence |
 | --- | --- | --- | --- |
@@ -32,6 +33,7 @@ and LangChain stream events) are unreleased and absent from 0.1.21. SDKs remain 
 | LangChain message chunks | `streamfold/langchain` | `@langchain/core` 1.4.1 | Real `AIMessageChunk`/`convertToChunk` objects, indexed and unindexed arguments |
 | LangChain stream events (`ChatModelStreamEvent`) | `streamfold/langchain` (`langchainStreamEvents`, unreleased) | `@langchain/core` 1.4.1 (pinned), 1.5.1 (separate run); `@langchain/langgraph` 1.7.5 | Real v3 graphs with scripted chat models: core-converted slices, native snapshot and `error` events, `invalid_tool_call`, parallel handles, a model that throws, whole messages, abort, early exit |
 | Pi native `AssistantMessageEvent` | `streamfold/pi` (unreleased) | `@earendil-works/pi-ai` 1.6.0 (pinned) | Offline OpenAI Chat, Anthropic Messages, and Google Gemini GenerateContent decoders, SDK types, split and complete inputs, cancellation |
+| Strands Agents `agent.stream()` and model streams | `streamfold/strands` (`strands`, unreleased) | `@strands-agents/sdk` 1.27.0 (pinned) | Offline `Agent` with a scripted model: sequential calls, text, retried and failed model calls, length stops, overlapping blocks, early return and abort, SDK types |
 | AG-UI tool argument events | `streamfold/ag-ui` | `@ag-ui/client` and `@ag-ui/core` 1.0.5 | Real client SSE decoding, compact chunk normalization, interleaved and no-argument calls, terminal errors, local HTTP cancellation, and SDK types |
 
 With Pi AI 1.6.0, Gemini's native `google-generative-ai` decoder turns each
@@ -43,6 +45,15 @@ aborts the SDK fetch.
 
 A separate local run on 2026-11-25 checked the native types and the OpenAI
 Chat and Anthropic Messages decoders with Pi AI 1.6.1.
+
+The Strands Agents evidence runs a real `Agent` from `@strands-agents/sdk`
+1.27.0 with a scripted `Model` subclass, so no Strands provider decoder
+(Bedrock, Anthropic, OpenAI, Gemini) was exercised. In that version, the
+OpenAI Chat Completions path (`api: "chat"`) starts a second tool block before
+the first one stops when the model makes parallel calls. Strands then runs only
+the last call, and `streamfold/strands` fails the read instead of guessing.
+Leaving the loop early closes the agent stream but does not cancel the provider
+request; pass the same signal as the agent's `cancelSignal`.
 
 Mistral Responses also works through the maintained
 [`examples/mistral.mjs`](examples/mistral.mjs) normalization layer, tested with

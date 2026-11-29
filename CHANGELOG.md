@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add `strands` from `streamfold/strands` for Strands Agents. Pass
+  `agent.stream()` from `@strands-agents/sdk` directly, or a model's raw
+  `stream()`. Tool input now streams as partial values, such as
+  `{ city: "Pa" }`, and completes at the tool's block stop. Feeding these
+  events to `streamfold/bedrock` produced no updates. Length stops, model
+  errors that are not retried, an unclosed tool block, and a block that starts
+  while a tool use is open fail the read. A retried model call discards the
+  failed attempt's open call.
 - Add a tested Mastra agent example. A Mastra agent's native `fullStream`
   yields no tool input to `streamfold/vercel-ai` and reports
   `UNMATCHED_TOOL_EVENT`; `examples/mastra.mjs` converts it with

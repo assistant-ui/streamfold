@@ -452,6 +452,7 @@ composable integration value:
 | `streamfold/gemini` | `gemini` |
 | `streamfold/langchain` | `langchain` (message chunks), `langchainStreamEvents` (stream events, unreleased) |
 | `streamfold/pi` (unreleased) | `pi` |
+| `streamfold/strands` (unreleased) | `strands` (Strands Agents) |
 | `streamfold/ag-ui` | `agUI` |
 
 The Pi integration accepts native `AssistantMessageEvent` streams. It reads
@@ -617,6 +618,64 @@ request also discards pending arguments. To handle other SDK events in your
 own loop, create one instance with `const inputs = openAIAgents()`,
 call `inputs.pushAll(event)` for each event and call `inputs.finish()` on successful EOF.
 
+#### Strands Agents (unreleased)
+
+Pass `agent.stream()` from `@strands-agents/sdk` directly. This subpath is
+available from a build containing this change. Streamfold 0.1.21 does not
+export it.
+
+```ts
+import { readStructured } from "streamfold";
+import { strands } from "streamfold/strands";
+
+const controller = new AbortController();
+const events = agent.stream("Weather in Paris?", { cancelSignal: controller.signal });
+for await (const update of readStructured(events, {
+  integration: strands,
+  signal: controller.signal,
+})) {
+  renderToolInput(update.id, update.partialValue);
+}
+```
+
+The adapter accepts both event levels Strands exposes. It unwraps the
+`modelStreamUpdateEvent` envelopes from `agent.stream()`, and it reads the raw
+`ModelStreamEvent` objects that a model's `stream()` yields, so the same
+integration works with or without an `Agent`. Other agent events produce no
+updates, except `afterModelCallEvent`, which reports a failed model call.
+
+With `@strands-agents/sdk` 1.27.0, the model aggregates one content block at a
+time, and its stop event carries no index. A call starts at a
+`modelContentBlockStartEvent` whose `start.type` is `"toolUseStart"` and uses
+its `toolUseId` as the call ID. Each `toolUseInputDelta` feeds that call, and
+the next `modelContentBlockStopEvent` completes it. A tool use with no input
+text completes as `{}`, as Strands parses it. Whitespace-only input fails with
+`EMPTY_INPUT`; Strands rejects it too.
+
+- A content block that starts while a tool use is open fails with
+  `INTEGRATION_ERROR` (with the open call's `id`), because Strands drops the
+  earlier tool's input in that case. Strands' OpenAI Chat Completions path
+  (`api: "chat"`) emits that order for parallel tool calls and runs only the
+  last one. Its default Responses path emits one block at a time.
+- `maxTokens` and `modelContextWindowExceeded` stop reasons fail the reader and
+  preserve the stop event as `cause`. A `modelMessageStopEvent` or EOF with an
+  open call fails with `INTEGRATION_ERROR`, even when the input is complete
+  JSON. Strands never runs a tool whose block did not stop.
+- An `afterModelCallEvent` with an `error` fails the reader with that error's
+  message and preserves the error as `cause`, unless a retry strategy or hook
+  set `retry`. On a retry, the open call is discarded without a completion and
+  the next attempt starts fresh. Strands' default strategy retries
+  `ModelThrottledError` and `ModelNetworkError`.
+- A `toolUseInputDelta` outside a tool block emits `UNMATCHED_TOOL_EVENT`.
+
+A `complete` update means the input is final, not that Strands ran the tool. A
+later length stop, a model error, or a hook that retries a successful model call
+can still discard the message. Read `toolResultEvent` or the agent result for
+tool outcomes. Breaking out of the reader closes the agent stream and releases
+pending input. In Strands 1.27.0 that does not cancel the provider request, so
+pass the same signal as `cancelSignal` to `agent.stream()` and as `signal` to
+`readStructured`.
+
 #### Integration methods
 
 | Method | Returns |
@@ -720,9 +779,9 @@ Completions still rejects empty arguments, as described above.
 
 A closed JSON value can't grow, so a call whose argument text already forms
 complete JSON needs no closing event. When the source ends (`finish()`, or the
-end of a `readStructured` source), every adapter except Pi, Mistral chat, OpenRouter chat,
-LangChain stream events, and OpenAI Chat Completions (including its Runner path)
-finalizes each open call from the argument text it has received:
+end of a `readStructured` source), every adapter except Pi, Strands, Mistral chat,
+OpenRouter chat, LangChain stream events, and OpenAI Chat Completions (including
+its Runner path) finalizes each open call from the argument text it has received:
 
 - Complete JSON, such as `{"city":"SF"}`, completes.
 - Incomplete JSON, such as `{"city":"S`, fails with `INCOMPLETE_JSON`.
@@ -734,10 +793,10 @@ finalizes each open call from the argument text it has received:
 
 OpenAI Chat Completions requires a successful `finish_reason`. OpenRouter and
 Mistral chat require a successful `finishReason`. Pi requires `toolcall_end`,
-and LangChain stream events require `content-block-finish`.
-For these adapters, EOF with an open call fails with `INTEGRATION_ERROR` even
-when the argument text is complete JSON. Every failure aborts the adapter's
-pending calls.
+LangChain stream events require `content-block-finish`, and Strands requires
+`modelContentBlockStopEvent`. For these adapters, EOF with an open call fails
+with `INTEGRATION_ERROR` even when the argument text is complete JSON. Every
+failure aborts the adapter's pending calls.
 
 The first four outcome columns describe a call still open at EOF; the last two
 describe a call whose closing event arrived. "Completes" means the call
@@ -751,6 +810,7 @@ finishes with the parsed argument text.
 | Cohere | `tool-call-end` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | Bedrock | `contentBlockStop` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | Pi | `toolcall_end` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
+| Strands | `modelContentBlockStopEvent` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `EMPTY_INPUT` |
 | AG-UI | `TOOL_CALL_END` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | Vercel `fullStream` | `tool-input-end`, `tool-call` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | Vercel UI stream | `tool-input-end`, `tool-input-available` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
