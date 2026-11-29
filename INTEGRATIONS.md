@@ -63,6 +63,7 @@ and yields no tool input from these bodies. The SDK throws mid-stream
 exceptions such as `ThrottlingException` from its iterator, and the reader
 rethrows them after discarding pending inputs. Leaving the loop early does not
 close the SDK's response body, so abort the request signal on exit.
+
 LangGraph's `streamMode: "messages"` works through
 [`examples/langgraph.mjs`](examples/langgraph.mjs), checked on 2026-11-28 with
 `@langchain/langgraph` 1.7.5 and `@langchain/core` 1.4.1. It gives each model

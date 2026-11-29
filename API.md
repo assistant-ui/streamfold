@@ -52,7 +52,8 @@ createStructuredStreamPool({ maxBytes: NaN, maxDepth: -1, snapshots: "bad" });
 // snapshots must be "live" or "immutable" (received "bad")
 ```
 
-The error is a `RangeError` when every problem is an out-of-range limit and a
+The error is a `RangeError` when every problem is a numeric limit, including a
+value of the wrong type such as `"1024"`, `true`, `null`, or `{}`, and a
 `TypeError` otherwise. Options must be an object or `undefined`; `null` and
 other values fail the same way. Scanners check `maxBytes`, `maxDepth`, and
 `snapshots`; pools and adapters also check `maxActiveStreams`. Other keys are
@@ -521,13 +522,16 @@ function-call lifecycle under its output item ID:
 streams its arguments, and `response.mcp_call_arguments.done` completes it with
 the final `arguments`, even when they differ from the deltas. The MCP server
 runs the tool after that, so `response.mcp_call.in_progress`, `.completed`, and
-`.failed`, and the item's `output` and `error`, are the tool's outcome. A
-failed remote call does not fail the reader or retract its arguments, and
-other calls keep streaming. Read the outcome from the final `mcp_call` item
-if you show tool results. If an MCP call is still open when its
+`.failed`, and the item's `output` and `error`, are the tool's outcome. Once
+its arguments are complete, a failed remote call does not fail the reader or
+retract them, and other calls keep streaming. Read the outcome from the final
+`mcp_call` item if you show tool results. If an MCP call is still open when its
 `response.output_item.done` arrives, for example because it failed before
-`response.mcp_call_arguments.done`, it completes from that item's `arguments`.
-After `response.mcp_call_arguments.done`, that item event is ignored.
+`response.mcp_call_arguments.done`, it completes from that item's `arguments`,
+which are checked like any final arguments: cut-off JSON such as
+`{"query":"Pa` fails the reader with `INCOMPLETE_JSON` and aborts the other
+pending calls. After `response.mcp_call_arguments.done`, that item event is
+ignored.
 `mcp_list_tools` items carry tool schemas,
 not call arguments. `mcp_approval_request` items carry complete arguments with
 no deltas to preview. Neither produces updates. `error`, `response.failed`,
