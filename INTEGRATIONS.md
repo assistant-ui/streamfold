@@ -14,8 +14,8 @@ version.
 ## Event adapters
 
 Nine adapter subpaths shipped by Streamfold 0.1.19. The additional Chat
-Completions export requires 0.1.20 or newer. The five new entries (Pi, OpenAI Agents, OpenRouter, Mistral chat, and Strands Agents)
-are unreleased and absent from 0.1.21. SDKs remain application dependencies.
+Completions export requires 0.1.20 or newer. The six new entries (Pi, OpenAI Agents, OpenRouter, Mistral chat,
+LangChain stream events, and Strands Agents) are unreleased and absent from 0.1.21. SDKs remain application dependencies.
 
 | Event source | Import | SDK tested | Evidence |
 | --- | --- | --- | --- |
@@ -31,6 +31,7 @@ are unreleased and absent from 0.1.21. SDKs remain application dependencies.
 | Amazon Bedrock ConverseStream | `streamfold/bedrock` | `@aws-sdk/client-bedrock-runtime` 3.1161.0 | Real SDK event-stream serialization/deserialization through an injected request handler, including tool blocks without input deltas |
 | Gemini Interactions | `streamfold/gemini` | `@google/genai` 3.5.0 | Real SDK Interactions SSE decoder, streamed arguments and terminal outcomes |
 | LangChain message chunks | `streamfold/langchain` | `@langchain/core` 1.4.1 | Real `AIMessageChunk`/`convertToChunk` objects, indexed and unindexed arguments |
+| LangChain stream events (`ChatModelStreamEvent`) | `streamfold/langchain` (`langchainStreamEvents`, unreleased) | `@langchain/core` 1.4.1 (pinned), 1.5.1 (separate run); `@langchain/langgraph` 1.7.5 | Real v3 graphs with scripted chat models: core-converted slices, native snapshot and `error` events, `invalid_tool_call`, parallel handles, a model that throws, whole messages, abort, early exit |
 | Pi native `AssistantMessageEvent` | `streamfold/pi` (unreleased) | `@earendil-works/pi-ai` 1.6.0 (pinned) | Offline OpenAI Chat, Anthropic Messages, and Google Gemini GenerateContent decoders, SDK types, split and complete inputs, cancellation |
 | Strands Agents `agent.stream()` and model streams | `streamfold/strands` (`strands`, unreleased) | `@strands-agents/sdk` 1.27.0 (pinned) | Offline `Agent` with a scripted model: sequential calls, text, retried and failed model calls, length stops, overlapping blocks, early return and abort, SDK types |
 | AG-UI tool argument events | `streamfold/ag-ui` | `@ag-ui/client` and `@ag-ui/core` 1.0.5 | Real client SSE decoding, compact chunk normalization, interleaved and no-argument calls, terminal errors, local HTTP cancellation, and SDK types |
@@ -74,6 +75,7 @@ and yields no tool input from these bodies. The SDK throws mid-stream
 exceptions such as `ThrottlingException` from its iterator, and the reader
 rethrows them after discarding pending inputs. Leaving the loop early does not
 close the SDK's response body, so abort the request signal on exit.
+
 LangGraph's `streamMode: "messages"` works through
 [`examples/langgraph.mjs`](examples/langgraph.mjs), checked on 2026-11-28 with
 `@langchain/langgraph` 1.7.5 and `@langchain/core` 1.4.1. It gives each model
@@ -81,6 +83,48 @@ call, keyed by checkpoint namespace and message ID, its own `langchain()`
 reader. Real graphs with a scripted streaming chat model cover parallel nodes
 that interleave index-0 calls, a node that fails mid-call, abort, and early
 exit. No provider chat model integration was tested.
+
+LangGraph's `graph.streamEvents(input, { version: "v3" })` works through
+`langchainStreamEvents`, checked on 2026-11-29 with the same pins and in a
+separate run with `@langchain/core` 1.5.1. Each `run.messages` handle is one
+model call, so the example's `readRunToolInputs` gives each its own reader and
+reads them at the same time. A call completes at its `content-block-finish`,
+not at the end of the run. From the published packages' types and source:
+
+- `@langchain/langgraph` 1.3.0 is the first release with v3 and `run.messages`;
+  1.2.9 has neither. 1.3.0 accepts `@langchain/core` ^1.1.44.
+- `@langchain/core` added the `tool-call-delta` type in 1.2.19, and its chunk
+  conversion sends it from 1.3.0. Earlier releases send each tool call's
+  arguments as `block-delta` snapshots, which the reader also accepts.
+- Core 1.5.1 deprecates calling a chat model's own `streamEvents()` without a
+  `version`. LangGraph's v3 doesn't use that method, and the tests pass with
+  1.5.1, so no pinned dependency changed.
+- Every core release checked, a sample from 1.1.43 through 1.5.1, finishes a
+  tool call with no argument text as `invalid_tool_call`. With 1.4.1 and 1.5.1
+  the graph's message leaves it out of `tool_calls`, and the read fails for a
+  no-argument tool.
+- In LangGraph 1.7.5, `run.abort()` does not stop the graph; aborting the
+  `signal` passed to `streamEvents` does.
+
+Only core 1.4.1 and 1.5.1 with LangGraph 1.7.5 were run. Real graphs with
+scripted chat models cover one call in fragments, two calls in one model call,
+parallel nodes, snapshot deltas, `invalid_tool_call`, an `error` event, a model
+that throws, a model that doesn't stream, abort, and early exit. No provider
+chat model integration was tested.
+
+Mastra agents work through [`examples/mastra.mjs`](examples/mastra.mjs),
+checked on 2026-11-29 with `@mastra/core` 1.86.0 and `@mastra/ai-sdk` 1.12.1.
+Neither package peers on `ai`; `@mastra/core` reaches it through `chat`'s
+optional `ai` peer (`^6.0.182 || ^7.0.0`), which the pinned `ai` 7.0.166
+satisfies. An agent's native `fullStream` yields no tool input to
+`streamfold/vercel-ai`; the example converts it with `toAISdkStream(output,
+{ from: "agent" })` and reads the UI message chunks with `vercelAI`. It
+discards calls left open when Mastra retries a model or falls back to the next
+one mid-call, and aborts the run on early exit, because cancelling the UI
+message stream does not stop it. Real agents with a scripted
+`MockLanguageModelV4` cover one and two calls, a failed run, retries and
+fallbacks, a call cut off by `length`, abort, and early exit. No provider
+model integration was tested.
 
 Gemini's adapter targets **Interactions**, not native GenerateContent object
 arguments. The Ollama example below targets its OpenAI-compatible endpoint,
@@ -163,7 +207,7 @@ Run the checked-in SDK fixtures and type boundaries without credentials:
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
-node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs
+node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs examples/mastra.test.mjs
 pnpm check
 pnpm pack:check
 ```

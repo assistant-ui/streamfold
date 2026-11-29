@@ -99,7 +99,7 @@ Streamfold includes isolated adapters for decoded SDK events:
 | `streamfold/cohere` | Cohere v2 Chat |
 | `streamfold/bedrock` | Amazon Bedrock ConverseStream |
 | `streamfold/gemini` | Gemini Interactions |
-| `streamfold/langchain` | LangChain message chunks |
+| `streamfold/langchain` | LangChain message chunks and stream events |
 | `streamfold/pi` (unreleased) | Pi native `AssistantMessageEvent` tool calls |
 | `streamfold/strands` (unreleased) | Strands Agents `agent.stream()` and model stream tool inputs |
 | `streamfold/ag-ui` | AG-UI events |
@@ -171,6 +171,9 @@ field to `item_id`.
 The [Bedrock InvokeModel example](examples/README.md#bedrock-invokemodel-with-claude)
 decodes Claude's `InvokeModelWithResponseStream` `chunk.bytes` and reuses
 `streamfold/anthropic`; `streamfold/bedrock` reads ConverseStream only.
+The [Mastra example](examples/README.md#mastra-agents) converts an agent's
+native chunks with `toAISdkStream` from `@mastra/ai-sdk` and reads them with
+`streamfold/vercel-ai`.
 The Vercel AI SDK adapter uses the final `tool-call` input from `fullStream` or
 `tool-input-available` input from `toUIMessageStream()`, preserving schema defaults
 and transforms after streamed deltas. It also accepts these events without
@@ -207,7 +210,9 @@ LangChain's `concat`, a new call ID at an index already in use starts a
 separate call; the previous call at that index completes first. Give each
 model call its own reader: parallel LangGraph nodes stream several calls that
 all start at index 0. The [LangGraph example](examples/README.md#langgraph-parallel-nodes)
-splits `streamMode: "messages"` by model call.
+splits `streamMode: "messages"` by model call. With LangGraph 1.3.0 or newer,
+`graph.streamEvents(input, { version: "v3" })` already gives one `run.messages`
+handle per model call; read each with `langchainStreamEvents` (unreleased).
 
 For a custom event protocol, `defineAdapter(mapEvent)` accepts a synchronous
 mapper returning `start`, `delta`, `end`, or `abort` operations. Each factory

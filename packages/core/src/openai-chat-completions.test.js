@@ -185,6 +185,86 @@ test("Chat Completions rejects ambiguous tool identities and unsupported legacy 
   assert.throws(() => stream.pushAll(chunk([start("b", "{}")])), /finished/);
 });
 
+test("Chat Completions treats null or empty continuation ids as omitted and null arguments as no fragment", async () => {
+  const read = async (chunks) => {
+    const updates = [];
+    for await (const { type, id, partialValue, value } of readStructured(chunks, {
+      integration: openAIChatCompletions,
+      limits: { snapshots: "immutable" },
+    }))
+      updates.push([type, id, type === "complete" ? value : partialValue]);
+    return updates;
+  };
+  const named = (id, text) => ({
+    index: 0,
+    id,
+    type: "function",
+    function: { name: "weather", arguments: text },
+  });
+  for (const id of [null, "", undefined])
+    assert.deepEqual(
+      await read([
+        chunk([named("call_weather", '{"city":')]),
+        chunk([{ index: 0, id, function: { arguments: '"Paris"}' } }]),
+        chunk([], "tool_calls"),
+      ]),
+      [
+        ["start", "call_weather", undefined],
+        ["update", "call_weather", {}],
+        ["update", "call_weather", { city: "Paris" }],
+        ["complete", "call_weather", { city: "Paris" }],
+      ],
+    );
+  assert.deepEqual(
+    await read([
+      chunk([named("call_weather", null)]),
+      chunk([{ index: 0, id: null, function: { arguments: '{"city":' } }]),
+      chunk([{ index: 0, id: "", function: { name: null, arguments: null } }]),
+      chunk([{ index: 0, function: { arguments: '"Paris"}' } }], "tool_calls"),
+    ]),
+    [
+      ["start", "call_weather", undefined],
+      ["update", "call_weather", {}],
+      ["update", "call_weather", { city: "Paris" }],
+      ["complete", "call_weather", { city: "Paris" }],
+    ],
+  );
+});
+
+test("Chat Completions still rejects changed, missing, and reused ids from compatible servers", async () => {
+  const named = (id, text = "{}", index = 0) => ({
+    index,
+    id,
+    type: "function",
+    function: { name: "weather", arguments: text },
+  });
+  for (const [chunks, message] of [
+    [[chunk([named("call_1", "")]), chunk([named("call_2", "{}")])], /id changed/],
+    [[chunk([named(null)])], /missing its id/],
+    [[chunk([named("")])], /missing its id/],
+    [[chunk([named(undefined)])], /missing its id/],
+    [[chunk([named("call_1")]), chunk([named("call_1", "{}", 1)])], /reused/],
+  ]) {
+    let pool;
+    await assert.rejects(
+      async () => {
+        for await (const _ of readStructured(chunks, {
+          integration: (ownedPool, options) => {
+            pool = ownedPool;
+            return openAIChatCompletions(ownedPool, options);
+          },
+        }));
+      },
+      (error) => {
+        assert.equal(error.code, "INTEGRATION_ERROR");
+        assert.match(error.message, message);
+        return true;
+      },
+    );
+    assert.equal(pool.size, 0);
+  }
+});
+
 test("Chat Completions keeps strict JSON and pool limits", () => {
   for (const [limits, text, code] of [
     [{}, "", "EMPTY_INPUT"],

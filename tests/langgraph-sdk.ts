@@ -1,7 +1,8 @@
 import { HumanMessage } from "@langchain/core/messages";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
 import { readStructured } from "streamfold";
-import { langGraphMessages, readToolInputs } from "../examples/langgraph.mjs";
+import { langchainStreamEvents } from "streamfold/langchain";
+import { langGraphMessages, readRunToolInputs, readToolInputs } from "../examples/langgraph.mjs";
 
 const graph = new StateGraph(MessagesAnnotation)
   .addNode("agent", () => ({ messages: [] }))
@@ -26,3 +27,20 @@ inputs.dispose();
 const updates = await graph.stream({ messages: [] }, { streamMode: "updates" });
 // @ts-expect-error The updates stream mode yields node outputs, not message tuples.
 readToolInputs(updates);
+
+const run = await graph.streamEvents(
+  { messages: [new HumanMessage("Weather?")] },
+  { version: "v3", signal: controller.signal },
+);
+for await (const update of readRunToolInputs(run, { signal: controller.signal })) {
+  const call: [string | undefined, readonly string[] | undefined, string] = [update.node, update.namespace, update.id];
+  void call;
+}
+for await (const message of run.messages) {
+  for await (const update of readStructured(message, { integration: langchainStreamEvents })) {
+    const call: [string | undefined, string] = [message.node, update.id];
+    void call;
+  }
+}
+// @ts-expect-error A v3 run is read through its `messages` handles, not `readToolInputs`.
+readToolInputs(run);

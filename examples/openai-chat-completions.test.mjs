@@ -99,6 +99,50 @@ test("Chat Completions example consumes the real SDK over local HTTP with fragme
   }
 });
 
+test("Chat Completions SDK accepts null ids and null arguments from compatible servers", async () => {
+  const sse =
+    encode([
+      chunk([
+        {
+          index: 0,
+          id: "call_weather",
+          type: "function",
+          function: { name: "weather", arguments: null },
+        },
+        {
+          index: 1,
+          id: "call_time",
+          type: "function",
+          function: { name: "time", arguments: '{"zone":' },
+        },
+      ]),
+      chunk([
+        { index: 0, id: null, function: { name: null, arguments: '{"city":"Pa' } },
+        { index: 1, id: "", function: { arguments: null } },
+      ]),
+      chunk(
+        [
+          { index: 0, id: "", function: { arguments: 'ris"}' } },
+          { index: 1, id: null, function: { arguments: '"UTC"}' } },
+        ],
+        "tool_calls",
+      ),
+    ]) + "data: [DONE]\n\n";
+  const client = new OpenAI({
+    apiKey: "fixture",
+    fetch: async () =>
+      new Response(sse, { headers: { "Content-Type": "text/event-stream" } }),
+  });
+  const source = await client.chat.completions.create(request);
+  const completed = [];
+  for await (const update of readToolInputs(source))
+    if (update.type === "complete") completed.push([update.id, update.value]);
+  assert.deepEqual(completed, [
+    ["call_weather", { city: "Paris" }],
+    ["call_time", { zone: "UTC" }],
+  ]);
+});
+
 for (const mode of [
   "length",
   "content_filter",

@@ -81,7 +81,46 @@ call numbers its tool calls from index 0. One `langchain()` reader routes
 id-less fragments by index, so starting the second call closes the first one
 early and sends the first call's next fragment to the second. With a
 no-argument tool, the two calls swap values and nothing fails.
-[`langgraph.mjs`](./langgraph.mjs) gives each model call its own reader and pool:
+[`langgraph.mjs`](./langgraph.mjs) gives each model call its own reader and pool.
+
+With LangGraph 1.3.0 or newer, use `graph.streamEvents(input, { version: "v3" })`.
+Its `run.messages` already yields one handle per model call, and each tool call
+ends with its own `content-block-finish`, so arguments complete when the model
+finishes them instead of when the graph ends. `readRunToolInputs` reads every
+handle at the same time with `langchainStreamEvents`, which is unreleased: use
+the candidate package from this checkout.
+
+```js
+import { readRunToolInputs } from "./langgraph.mjs";
+
+const controller = new AbortController();
+const run = await graph.streamEvents(input, {
+  version: "v3",
+  signal: controller.signal,
+});
+try {
+  for await (const update of readRunToolInputs(run, { signal: controller.signal })) {
+    console.log(update.node, update.id, update.partialValue);
+  }
+} finally {
+  // Stops the graph if the loop ends early. LangGraph 1.7.5's run.abort() doesn't.
+  controller.abort();
+}
+```
+
+Updates add the handle's `node` and `namespace`. An `invalid_tool_call`, an
+`error` event, a call cut off before its `content-block-finish`, or a snapshot
+that rewrites arguments already shown fails the read and stops the other
+readers, but not the graph. A model that throws rejects the read with its
+error. Core finishes a no-argument call as `invalid_tool_call` and leaves it
+out of `tool_calls`, so the read fails for it too. A model that doesn't stream
+yields its `tool_call` content blocks whole; calls kept only in `tool_calls`
+yield nothing. The root `run.messages` holds model calls made directly by the
+graph's nodes; read a subgraph's calls from its own `messages` in
+`run.subgraphs`.
+
+On older LangGraph versions, or with `graph.stream`, read
+`streamMode: "messages"` instead:
 
 ```js
 import { readToolInputs } from "./langgraph.mjs";
@@ -133,16 +172,30 @@ try {
 }
 ```
 
+`langGraphMessages()` follows the custom adapter contract in
+[API.md](../API.md#custom-adapters). Invalid options such as `{ maxBytes: 0 }`
+throw `INVALID_OPTIONS` when you call it, even if the stream turns out to be
+text-only. After `finish()`, a second `finish()` returns `[]`; after
+`finish()` or `dispose()`, `pushAll` throws.
+
 Run `node --test examples/langgraph.test.mjs` without credentials. The tests
 build real `@langchain/langgraph` 1.7.5 graphs whose nodes call a scripted
 `BaseChatModel`, not a provider integration. It streams `AIMessageChunk` tool
 call chunks in a fixed interleaving. The tests cover interleaved index-0 calls
 from parallel nodes, two tool calls in one message, a repeated provider message
 ID, two model calls in one node, a node that fails mid-call, abort, early exit,
-and a multi-mode stream, and check that no parser stays active. `pnpm
-typecheck` checks the example against LangGraph's stream types. The example
-uses only published APIs, and its split tests also pass against
-`streamfold@0.1.21`. No live model request was made.
+and a multi-mode stream, and check that no parser stays active. Others check
+invalid options and a finished or disposed reader. `pnpm
+typecheck` checks the example against LangGraph's stream types. The
+messages-mode helpers use only published APIs, and their split tests also pass
+against `streamfold@0.1.21`. No live model request was made.
+
+The v3 tests read the same scripted chunks after core converts them to
+`tool-call-delta` slices. A second scripted model emits `ChatModelStreamEvent`s
+itself, for `block-delta` snapshots and `error` events. They cover one call in
+fragments, two calls in one model call, parallel nodes, snapshots,
+`invalid_tool_call`, an `error` event, a model that throws, a model that
+doesn't stream, abort, and early exit.
 
 ## Pi native events (unreleased)
 
@@ -567,7 +620,12 @@ ignored. Consume the SDK stream once: if you also need text or metrics, decode
 The SDK throws mid-stream exceptions from its iterator as its own classes, such
 as `ThrottlingException` and `ModelStreamErrorException`. The reader rethrows
 them unchanged and discards pending inputs; completed inputs are not retracted.
-A chunk without `bytes` fails with a `TypeError`.
+A chunk without `bytes`, or whose bytes aren't UTF-8 JSON, fails the
+integration like an Anthropic `error` event: the read rejects with
+`code: "INTEGRATION_ERROR"`, `adapter: "anthropic"`, and `eventType: "error"`,
+`onDiagnostic` receives `STREAM_ERROR`, and pending inputs are discarded. The
+decoding `TypeError` or `SyntaxError` is the error's `cause`. A manual
+`bedrockInvokeClaude` stream then rethrows that error from every later call.
 
 Pass the same signal to `client.send` and the reader. Aborting during a pending
 read rejects with the signal's reason and aborts the request. Breaking out of
@@ -580,10 +638,93 @@ It sends requests through `@aws-sdk/client-bedrock-runtime` 3.1161.0 with an
 offline request handler that returns event-stream bytes, so the SDK's own
 deserializer runs. It covers one call in fragments, text before a call, two
 calls, mid-stream `throttlingException` and `modelStreamErrorException`, the
-final metrics chunk, a chunk without bytes, aborting a pending read, and leaving
-early; each ends with no streams left in the pool. `pnpm typecheck` checks the
+final metrics chunk, chunks without bytes or with bytes that aren't UTF-8 JSON,
+aborting a pending read, and leaving early; each ends with no streams left in
+the pool. `pnpm typecheck` checks the
 example against the SDK's `ResponseStream` type. No live Bedrock request was
 made.
+
+## Mastra agents
+
+A Mastra agent's `fullStream` keeps tool input under `payload`:
+`tool-call-input-streaming-start`, `tool-call-delta` with
+`payload.argsTextDelta`, and `tool-call` with `payload.args`. `vercelAI` reads
+none of it. It yields no updates and reports `UNMATCHED_TOOL_EVENT`.
+`toAISdkStream(output, { from: "agent" })` from `@mastra/ai-sdk` converts the
+chunks to AI SDK UI message chunks, which `vercelAI` reads.
+[`mastra.mjs`](./mastra.mjs) does that conversion and covers the two cases the
+conversion leaves to you: retried steps and cancellation.
+
+```js
+import { Agent } from "@mastra/core/agent";
+import { readToolInputs } from "./mastra.mjs";
+
+const agent = new Agent({ id: "weather", name: "Weather", instructions, model, tools });
+const controller = new AbortController();
+
+for await (const update of readToolInputs(
+  (signal) => agent.stream("What's the weather in San Francisco?", { abortSignal: signal }),
+  { signal: controller.signal },
+)) {
+  console.log(update.type, update.id, update.partialValue);
+}
+```
+
+| Your stream | Reader |
+| --- | --- |
+| `agent.stream()` | `readToolInputs` from this example |
+| `toAISdkStream(output, { from: "agent" })` | `mastraAgent` from this example, with `readStructured` |
+| `output.fullStream` | None; convert it with `toAISdkStream` first |
+
+`update.id` is the model's tool call ID, and previews are immutable snapshots.
+A call completes at `tool-input-available` with the arguments from Mastra's
+`tool-call` chunk. That is the model's JSON as parsed: Mastra applies the
+tool's input schema, with its defaults and transforms, only when it runs the
+tool.
+
+The conversion keeps the call ID, the argument text, and the final input, so
+the example reads it rather than mapping native chunks. It drops three things:
+
+- `tool-call-input-streaming-end` is not forwarded as `tool-input-end`. Calls
+  complete at `tool-input-available` instead.
+- `finish-step` loses its finish reason. A call cut off by `length` stays open
+  until `finish`, which fails the read with `INCOMPLETE_JSON`.
+- The `error` chunk carries only text, and by default that text is the whole
+  error as JSON, stack included. The example sends the error's message, so the
+  read rejects with an `INTEGRATION_ERROR` whose message is Mastra's. For the
+  original error object, pass `onError` to `agent.stream()` or read
+  `output.error`.
+
+When a model stream fails mid-call, Mastra can try again in a new step. Its
+default error processors retry the model after transient failures such as a
+connection reset (`ECONNRESET`), and a `model: [...]` list falls back to the
+next model. Nothing closes the call the failed attempt left open.
+`vercelAI` alone then fails at `finish` with `INCOMPLETE_JSON`, or with
+`DUPLICATE_STREAM` if the new attempt reuses the call ID, while the run itself
+succeeds. `mastraAgent` discards calls that are still open when a step starts.
+A discarded call gets no further update, so treat a call without a `complete`
+update when the loop ends as abandoned. Native chunks have no retry marker
+either; only a new `step-start` shows it.
+
+Cancelling the UI message stream does not stop the agent run. Leave a loop
+over `toAISdkStream` output early and the model keeps streaming and the tools
+keep running. `readToolInputs` passes your function a signal and aborts it
+when the loop ends, so pass that signal to `agent.stream()` as `abortSignal`.
+Leaving the loop early, a failed read, or aborting your `signal` aborts the
+run and cancels the model stream. An abort during a pending read rejects with
+the signal's reason. Aborting after a run has finished changes nothing.
+
+Run `node --test examples/mastra.test.mjs` without credentials. The tests run
+real `@mastra/core` 1.86.0 agents converted by `@mastra/ai-sdk` 1.12.1, with
+a scripted `MockLanguageModelV4` from `ai` 7.0.166 as the model. They cover
+native chunks, one call in fragments, two interleaved calls followed by a call
+in the next step, a failed run, a model fallback with a new and a reused call
+ID, a retry after a connection reset, a call cut off by `length`, aborting a
+pending read, leaving early, a failed read, and an already aborted signal.
+They check that reads leave no parser in the pool and that cancellation
+reaches the model stream. `pnpm typecheck` checks the example against
+Mastra's types. No provider model integration was tested and no live model
+request was made.
 
 ## Interactive assistant-ui demo
 

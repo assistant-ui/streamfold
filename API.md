@@ -52,7 +52,8 @@ createStructuredStreamPool({ maxBytes: NaN, maxDepth: -1, snapshots: "bad" });
 // snapshots must be "live" or "immutable" (received "bad")
 ```
 
-The error is a `RangeError` when every problem is an out-of-range limit and a
+The error is a `RangeError` when every problem is a numeric limit, including a
+value of the wrong type such as `"1024"`, `true`, `null`, or `{}`, and a
 `TypeError` otherwise. Options must be an object or `undefined`; `null` and
 other values fail the same way. Scanners check `maxBytes`, `maxDepth`, and
 `snapshots`; pools and adapters also check `maxActiveStreams`. Other keys are
@@ -449,7 +450,7 @@ composable integration value:
 | `streamfold/cohere` | `cohere` |
 | `streamfold/bedrock` | `bedrock` |
 | `streamfold/gemini` | `gemini` |
-| `streamfold/langchain` | `langchain` |
+| `streamfold/langchain` | `langchain` (message chunks), `langchainStreamEvents` (stream events, unreleased) |
 | `streamfold/pi` (unreleased) | `pi` |
 | `streamfold/strands` (unreleased) | `strands` (Strands Agents) |
 | `streamfold/ag-ui` | `agUI` |
@@ -457,7 +458,9 @@ composable integration value:
 The Pi integration accepts native `AssistantMessageEvent` streams. It reads
 the call ID at `partial.content[contentIndex]` on `toolcall_start` and routes
 each `toolcall_delta` to that call. If a provider supplies the ID late, the
-first visible value for that call arrives at `toolcall_end`. The end event's
+first visible value for that call arrives at `toolcall_end`. That call
+completes even when its ID repeats one completed earlier in the message, as it
+does when the ID is known at `toolcall_start`. The end event's
 `toolCall.arguments` replaces the preview, including when no delta arrived.
 Pi's `argumentsError`, an `error` event (including `aborted`), a `length`
 ending, or an open call at `done` or EOF fails the read. A tool completion
@@ -520,13 +523,16 @@ function-call lifecycle under its output item ID:
 streams its arguments, and `response.mcp_call_arguments.done` completes it with
 the final `arguments`, even when they differ from the deltas. The MCP server
 runs the tool after that, so `response.mcp_call.in_progress`, `.completed`, and
-`.failed`, and the item's `output` and `error`, are the tool's outcome. A
-failed remote call does not fail the reader or retract its arguments, and
-other calls keep streaming. Read the outcome from the final `mcp_call` item
-if you show tool results. If an MCP call is still open when its
+`.failed`, and the item's `output` and `error`, are the tool's outcome. Once
+its arguments are complete, a failed remote call does not fail the reader or
+retract them, and other calls keep streaming. Read the outcome from the final
+`mcp_call` item if you show tool results. If an MCP call is still open when its
 `response.output_item.done` arrives, for example because it failed before
-`response.mcp_call_arguments.done`, it completes from that item's `arguments`.
-After `response.mcp_call_arguments.done`, that item event is ignored.
+`response.mcp_call_arguments.done`, it completes from that item's `arguments`,
+which are checked like any final arguments: cut-off JSON such as
+`{"query":"Pa` fails the reader with `INCOMPLETE_JSON` and aborts the other
+pending calls. After `response.mcp_call_arguments.done`, that item event is
+ignored.
 `mcp_list_tools` items carry tool schemas,
 not call arguments. `mcp_approval_request` items carry complete arguments with
 no deltas to preview. Neither produces updates. `error`, `response.failed`,
@@ -550,8 +556,11 @@ for await (const update of readStructured(chunks, {
 
 Create one integration per Chat Completions request. It correlates function
 arguments by choice and tool index and emits the provider's call ID. The first
-chunk for each function must carry a nonempty, unique ID. Conflicting IDs,
-invalid indices, and tool data after a finished choice fail the stream.
+chunk for each function must carry a nonempty, unique ID. Later chunks may omit
+the ID or send `null` or `""`, as some OpenAI-compatible servers do; the function
+keeps its first ID. `function.arguments: null` adds no argument text. A
+different nonempty ID, a reused ID, invalid indices, and tool data after a
+finished choice fail the stream.
 Use `pushAll` or `readStructured` to retain every update in multi-tool chunks.
 
 A choice completes only on `finish_reason: "tool_calls"` or `"stop"`, after any
@@ -699,6 +708,61 @@ Use one LangChain integration per model call. LangGraph's
 use index 0; [`examples/langgraph.mjs`](examples/langgraph.mjs) routes each
 message ID to its own integration and pool.
 
+#### LangChain stream events (unreleased)
+
+`langchainStreamEvents` from `streamfold/langchain` reads `@langchain/core`'s
+`ChatModelStreamEvent`s: one handle from LangGraph's
+`graph.streamEvents(input, { version: "v3" })` `run.messages`, or one chat
+model's `streamEvents()` stream. Streamfold 0.1.21 does not export it.
+`langchain` and the `createStructuredStream` alias still read message chunks,
+which give no updates for these events.
+
+```ts
+import { readStructured } from "streamfold";
+import { langchainStreamEvents } from "streamfold/langchain";
+
+const run = await graph.streamEvents(input, { version: "v3", signal });
+for await (const message of run.messages) {
+  for await (const update of readStructured(message, {
+    integration: langchainStreamEvents,
+    signal,
+  })) {
+    renderToolInput(message.node, update.id, update.partialValue);
+  }
+}
+```
+
+Each handle is one model call, so give each its own integration. Reading
+handles one after another is correct, but a parallel node's previews then wait
+until the previous call ends. [`examples/langgraph.mjs`](examples/langgraph.mjs)
+reads them at the same time. LangGraph's `run.messages` needs
+`@langchain/langgraph` 1.3.0 or newer.
+
+- A `content-block-start` with a `tool_call_chunk` block starts a call. Its
+  `id` must be nonempty and unique within the model call.
+- A `tool-call-delta` appends its `args`. A `block-delta` carries a snapshot of
+  the arguments so far: the text beyond what was already received is appended,
+  and a repeated snapshot changes nothing. A snapshot that rewrites earlier
+  text fails, because that text has already been shown. A block can't mix the
+  two forms. Core's chunk conversion sends slices from `@langchain/core` 1.3.0;
+  earlier versions, and LangGraph's events for a message that wasn't streamed,
+  send snapshots.
+- A `content-block-finish` with a `tool_call` completes the call from the
+  streamed text. If no argument text arrived, it completes from the finished
+  `args` object.
+- `invalid_tool_call`, an `error` event, and a call still open at
+  `message-finish` or EOF fail the read with `INTEGRATION_ERROR` and abort
+  every pending call. An `error` event's `message` becomes the error message,
+  and the event is its `cause`. Previously emitted completions are not
+  retracted.
+- Text, reasoning, usage, and server tool call blocks are ignored.
+
+The `@langchain/core` releases checked, a sample from 1.1.43 through 1.5.1,
+finish a call with no argument text as `invalid_tool_call`, and with 1.4.1 and
+1.5.1 the message leaves it out of `tool_calls`. A no-argument tool call
+therefore fails the read; the graph won't run it either. In LangGraph 1.7.5, `run.abort()` does not stop the
+graph. Pass a `signal` to `streamEvents` and abort that instead.
+
 The Bedrock, Cohere, AG-UI, and Vercel adapters follow the same rule: a call
 that ends with omitted, empty, or whitespace-only argument text completes as
 `{}` once its closing event arrives. If the stream ends before that event, the
@@ -715,9 +779,9 @@ Completions still rejects empty arguments, as described above.
 
 A closed JSON value can't grow, so a call whose argument text already forms
 complete JSON needs no closing event. When the source ends (`finish()`, or the
-end of a `readStructured` source), every adapter except Pi, Strands, Mistral chat, OpenRouter chat, and
-OpenAI Chat Completions (including its Runner path) finalizes each open call from the
-argument text it has received:
+end of a `readStructured` source), every adapter except Pi, Strands, Mistral chat,
+OpenRouter chat, LangChain stream events, and OpenAI Chat Completions (including
+its Runner path) finalizes each open call from the argument text it has received:
 
 - Complete JSON, such as `{"city":"SF"}`, completes.
 - Incomplete JSON, such as `{"city":"S`, fails with `INCOMPLETE_JSON`.
@@ -728,10 +792,11 @@ argument text it has received:
   event, so EOF closes its calls.
 
 OpenAI Chat Completions requires a successful `finish_reason`. OpenRouter and
-Mistral chat require a successful `finishReason`. Pi requires `toolcall_end`.
-Strands requires `modelContentBlockStopEvent`. For these adapters, EOF with an
-open call fails with `INTEGRATION_ERROR` even when the argument text is
-complete JSON. Every failure aborts the adapter's pending calls.
+Mistral chat require a successful `finishReason`. Pi requires `toolcall_end`,
+LangChain stream events require `content-block-finish`, and Strands requires
+`modelContentBlockStopEvent`. For these adapters, EOF with an open call fails
+with `INTEGRATION_ERROR` even when the argument text is complete JSON. Every
+failure aborts the adapter's pending calls.
 
 The first four outcome columns describe a call still open at EOF; the last two
 describe a call whose closing event arrived. "Completes" means the call
@@ -750,6 +815,7 @@ finishes with the parsed argument text.
 | Vercel `fullStream` | `tool-input-end`, `tool-call` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | Vercel UI stream | `tool-input-end`, `tool-input-available` | Completes | `INCOMPLETE_JSON` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `{}` | `{}` |
 | LangChain | None; EOF closes every call | Completes | `INCOMPLETE_JSON` | `{}` | `{}` | `{}` | `{}` |
+| LangChain stream events | `content-block-finish` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` |
 | assistant-ui | `tool-call-args-text-finish` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Responses | `response.function_call_arguments.done` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Responses, remote MCP | `response.mcp_call_arguments.done`, `response.output_item.done` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
@@ -757,6 +823,11 @@ finishes with the parsed argument text.
 | Mistral chat | `finishReason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Chat Completions | `finish_reason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenRouter chat | `finishReason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
+
+The LangChain stream events row closes each call the way `@langchain/core`
+does: argument text that doesn't parse as JSON, including none or whitespace,
+finishes as `invalid_tool_call`. A producer that finishes such a call as a
+`tool_call` with an `args` object completes it from that object instead.
 
 Arguments a provider supplies whole, such as Gemini's nonempty `step.start`
 arguments, Vercel's `tool-call` input, or OpenAI's `.done` arguments, follow
@@ -802,6 +873,14 @@ message. Tool execution outcomes (`tool-error`, `tool-output-error`, and
 `tool-output-denied`) are ignored by the argument parser. Previously emitted
 completions are not retracted.
 
+Mastra agent chunks keep tool input under `payload`, so the Vercel adapter
+reads none of them and reports `UNMATCHED_TOOL_EVENT`. Convert them with
+`toAISdkStream(output, { from: "agent" })` from `@mastra/ai-sdk` first. The
+adapter keeps a call open across `start-step`, and Mastra starts a new step
+when it retries a model or falls back mid-call; the
+[Mastra example](examples/README.md#mastra-agents) discards those abandoned
+calls.
+
 `finish-step` and `finish` events with `finishReason: "error"` also terminate
 the reader and abort pending calls, even without a separate error event. The
 ending event, including its raw finish reason and other metadata, is preserved
@@ -817,9 +896,9 @@ For Mistral chat, pass the stream returned by `await client.chat.stream(...)`
 to `readStructured` with `integration: mistralChat`. The unreleased
 `streamfold/mistral` entry accepts decoded `MistralChatEvent` frames. It reads
 `frame.data.choices` and tracks each function by choice and tool index. A new
-pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder can
-continue a known pair, as can its original ID. Conflicting IDs or reuse at
-another pair fail with `INTEGRATION_ERROR`.
+pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder or an
+empty ID can continue a known pair, as can its original ID. Conflicting IDs or
+reuse at another pair fail with `INTEGRATION_ERROR`.
 
 String arguments stream as deltas. A whole argument object supersedes earlier
 deltas and seals the call's arguments. The adapter emits its final value on
@@ -836,7 +915,11 @@ For Cohere v2, pass `client.chatStream(...)` from `CohereClientV2` to
 `readStructured` with `integration: cohere`. Both the SDK's camelCase
 `toolCalls` payloads and decoded wire `tool_calls` payloads are accepted.
 Calls are correlated by index and expose the tool-call ID. They finish at
-`tool-call-end` or EOF. A call with no argument text completes as `{}` at
+`tool-call-end` or EOF. A `tool-call-start` at an index whose call has not
+reached `tool-call-end` fails with `INTEGRATION_ERROR` and aborts pending
+calls, so no fragment reaches the wrong call. A `tool-call-delta` or
+`tool-call-end` with no started call at its index is ignored and emits
+`UNMATCHED_TOOL_EVENT`. A call with no argument text completes as `{}` at
 `tool-call-end`; at EOF without it, the reader fails with `INTEGRATION_ERROR`
 and aborts pending calls. Text
 and tool-plan events are ignored; malformed JSON and generation error messages
@@ -880,6 +963,9 @@ A `step.start` without `arguments` (or with `null` or `""`) has no placeholder:
 the call completes only from argument text, and with none it fails with
 `EMPTY_INPUT`, even after `step.stop`.
 Calls finalize at `interaction.completed`, `interaction.complete`, or EOF.
+A function-call `step.start` that reuses the index of a call not yet
+finalized, even after that call's `step.stop`, fails with `INTEGRATION_ERROR`
+and aborts pending calls.
 At EOF, a call with no argument text completes as `{}` only after its
 `step.stop`; otherwise `finish()` and `readStructured` fail with
 `INTEGRATION_ERROR` (with the call's `id`) and abort pending calls.

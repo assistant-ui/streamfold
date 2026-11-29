@@ -130,3 +130,37 @@ test("Cohere fails closed when the stream ends before an empty tool call ends", 
     assert.deepEqual(completed, []);
   }
 });
+
+test("Cohere rejects a tool-call-start at an index whose call is still open", () => {
+  const pool = createStructuredStreamPool();
+  const diagnostics = [];
+  const stream = cohere(pool, { onDiagnostic: (event) => diagnostics.push(event) });
+  stream.push(start(0, "first"));
+  stream.push(delta(0, '{"city":'));
+  let failure;
+  assert.throws(() => stream.pushAll(start(0, "second")), (error) => {
+    failure = error;
+    assert.equal(error.code, "INTEGRATION_ERROR");
+    assert.equal(error.adapter, "cohere");
+    assert.equal(error.eventType, "tool-call-start");
+    assert.match(error.message, /index 0 while tool call first is open/);
+    return true;
+  });
+  assert.equal(pool.size, 0);
+  assert.throws(() => stream.push(delta(0, '"Paris"}')), (error) => error === failure);
+  assert.throws(() => stream.finish(), (error) => error === failure);
+  assert.deepEqual(diagnostics.map(({ code }) => code), ["STREAM_ERROR"]);
+});
+
+test("Cohere diagnoses a tool-call-end with no started call at its index", () => {
+  const diagnostics = [];
+  const stream = cohere(undefined, { onDiagnostic: (event) => diagnostics.push(event) });
+  assert.deepEqual(stream.pushAll(end(0)), []);
+  assert.deepEqual(stream.finish(), []);
+  assert.deepEqual(
+    diagnostics
+      .filter(({ code }) => code === "UNMATCHED_TOOL_EVENT")
+      .map(({ adapter, eventType }) => ({ adapter, eventType })),
+    [{ adapter: "cohere", eventType: "tool-call-end" }],
+  );
+});
