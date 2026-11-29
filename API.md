@@ -742,6 +742,14 @@ message. Tool execution outcomes (`tool-error`, `tool-output-error`, and
 `tool-output-denied`) are ignored by the argument parser. Previously emitted
 completions are not retracted.
 
+Mastra agent chunks keep tool input under `payload`, so the Vercel adapter
+reads none of them and reports `UNMATCHED_TOOL_EVENT`. Convert them with
+`toAISdkStream(output, { from: "agent" })` from `@mastra/ai-sdk` first. The
+adapter keeps a call open across `start-step`, and Mastra starts a new step
+when it retries a model or falls back mid-call; the
+[Mastra example](examples/README.md#mastra-agents) discards those abandoned
+calls.
+
 `finish-step` and `finish` events with `finishReason: "error"` also terminate
 the reader and abort pending calls, even without a separate error event. The
 ending event, including its raw finish reason and other metadata, is preserved

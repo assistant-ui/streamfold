@@ -71,6 +71,20 @@ reader. Real graphs with a scripted streaming chat model cover parallel nodes
 that interleave index-0 calls, a node that fails mid-call, abort, and early
 exit. No provider chat model integration was tested.
 
+Mastra agents work through [`examples/mastra.mjs`](examples/mastra.mjs),
+checked on 2026-11-29 with `@mastra/core` 1.86.0 and `@mastra/ai-sdk` 1.12.1.
+Neither package peers on `ai`; `@mastra/core` reaches it through `chat`'s
+optional `ai` peer (`^6.0.182 || ^7.0.0`), which the pinned `ai` 7.0.166
+satisfies. An agent's native `fullStream` yields no tool input to
+`streamfold/vercel-ai`; the example converts it with `toAISdkStream(output,
+{ from: "agent" })` and reads the UI message chunks with `vercelAI`. It
+discards calls left open when Mastra retries a model or falls back to the next
+one mid-call, and aborts the run on early exit, because cancelling the UI
+message stream does not stop it. Real agents with a scripted
+`MockLanguageModelV4` cover one and two calls, a failed run, retries and
+fallbacks, a call cut off by `length`, abort, and early exit. No provider
+model integration was tested.
+
 Gemini's adapter targets **Interactions**, not native GenerateContent object
 arguments. The Ollama example below targets its OpenAI-compatible endpoint,
 not native `/api/chat` object arguments. Completed argument objects do not need
@@ -152,7 +166,7 @@ Run the checked-in SDK fixtures and type boundaries without credentials:
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
-node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs
+node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs examples/mastra.test.mjs
 pnpm check
 pnpm pack:check
 ```

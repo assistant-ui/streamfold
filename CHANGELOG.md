@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Add a tested Mastra agent example. A Mastra agent's native `fullStream`
+  yields no tool input to `streamfold/vercel-ai` and reports
+  `UNMATCHED_TOOL_EVENT`; `examples/mastra.mjs` converts it with
+  `toAISdkStream` from `@mastra/ai-sdk` and reads it with `vercelAI`, so
+  partial input such as `{ city: "San Fran" }` appears before the JSON closes.
+  The example also discards the call a failed attempt leaves open when Mastra
+  retries a model or falls back to the next one, which fails a plain
+  `vercelAI` read at `finish`, and aborts the agent run when you leave the
+  loop early. No subpath was added.
 - Add a tested example for Claude on Amazon Bedrock
   `InvokeModelWithResponseStream`. Each `chunk.bytes` is an Anthropic Messages
   stream event, so `examples/bedrock-invoke-claude.mjs` decodes it and reuses
