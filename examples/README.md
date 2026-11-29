@@ -644,6 +644,88 @@ the pool. `pnpm typecheck` checks the
 example against the SDK's `ResponseStream` type. No live Bedrock request was
 made.
 
+## Mastra agents
+
+A Mastra agent's `fullStream` keeps tool input under `payload`:
+`tool-call-input-streaming-start`, `tool-call-delta` with
+`payload.argsTextDelta`, and `tool-call` with `payload.args`. `vercelAI` reads
+none of it. It yields no updates and reports `UNMATCHED_TOOL_EVENT`.
+`toAISdkStream(output, { from: "agent" })` from `@mastra/ai-sdk` converts the
+chunks to AI SDK UI message chunks, which `vercelAI` reads.
+[`mastra.mjs`](./mastra.mjs) does that conversion and covers the two cases the
+conversion leaves to you: retried steps and cancellation.
+
+```js
+import { Agent } from "@mastra/core/agent";
+import { readToolInputs } from "./mastra.mjs";
+
+const agent = new Agent({ id: "weather", name: "Weather", instructions, model, tools });
+const controller = new AbortController();
+
+for await (const update of readToolInputs(
+  (signal) => agent.stream("What's the weather in San Francisco?", { abortSignal: signal }),
+  { signal: controller.signal },
+)) {
+  console.log(update.type, update.id, update.partialValue);
+}
+```
+
+| Your stream | Reader |
+| --- | --- |
+| `agent.stream()` | `readToolInputs` from this example |
+| `toAISdkStream(output, { from: "agent" })` | `mastraAgent` from this example, with `readStructured` |
+| `output.fullStream` | None; convert it with `toAISdkStream` first |
+
+`update.id` is the model's tool call ID, and previews are immutable snapshots.
+A call completes at `tool-input-available` with the arguments from Mastra's
+`tool-call` chunk. That is the model's JSON as parsed: Mastra applies the
+tool's input schema, with its defaults and transforms, only when it runs the
+tool.
+
+The conversion keeps the call ID, the argument text, and the final input, so
+the example reads it rather than mapping native chunks. It drops three things:
+
+- `tool-call-input-streaming-end` is not forwarded as `tool-input-end`. Calls
+  complete at `tool-input-available` instead.
+- `finish-step` loses its finish reason. A call cut off by `length` stays open
+  until `finish`, which fails the read with `INCOMPLETE_JSON`.
+- The `error` chunk carries only text, and by default that text is the whole
+  error as JSON, stack included. The example sends the error's message, so the
+  read rejects with an `INTEGRATION_ERROR` whose message is Mastra's. For the
+  original error object, pass `onError` to `agent.stream()` or read
+  `output.error`.
+
+When a model stream fails mid-call, Mastra can try again in a new step. Its
+default error processors retry the model after transient failures such as a
+connection reset (`ECONNRESET`), and a `model: [...]` list falls back to the
+next model. Nothing closes the call the failed attempt left open.
+`vercelAI` alone then fails at `finish` with `INCOMPLETE_JSON`, or with
+`DUPLICATE_STREAM` if the new attempt reuses the call ID, while the run itself
+succeeds. `mastraAgent` discards calls that are still open when a step starts.
+A discarded call gets no further update, so treat a call without a `complete`
+update when the loop ends as abandoned. Native chunks have no retry marker
+either; only a new `step-start` shows it.
+
+Cancelling the UI message stream does not stop the agent run. Leave a loop
+over `toAISdkStream` output early and the model keeps streaming and the tools
+keep running. `readToolInputs` passes your function a signal and aborts it
+when the loop ends, so pass that signal to `agent.stream()` as `abortSignal`.
+Leaving the loop early, a failed read, or aborting your `signal` aborts the
+run and cancels the model stream. An abort during a pending read rejects with
+the signal's reason. Aborting after a run has finished changes nothing.
+
+Run `node --test examples/mastra.test.mjs` without credentials. The tests run
+real `@mastra/core` 1.86.0 agents converted by `@mastra/ai-sdk` 1.12.1, with
+a scripted `MockLanguageModelV4` from `ai` 7.0.166 as the model. They cover
+native chunks, one call in fragments, two interleaved calls followed by a call
+in the next step, a failed run, a model fallback with a new and a reused call
+ID, a retry after a connection reset, a call cut off by `length`, aborting a
+pending read, leaving early, a failed read, and an already aborted signal.
+They check that reads leave no parser in the pool and that cancellation
+reaches the model stream. `pnpm typecheck` checks the example against
+Mastra's types. No provider model integration was tested and no live model
+request was made.
+
 ## Interactive assistant-ui demo
 
 The [standalone React demo](./assistant-ui-demo/README.md) consumes the published

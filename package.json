@@ -40,6 +40,8 @@
     "@google/genai": "3.5.0",
     "@langchain/core": "1.4.1",
     "@langchain/langgraph": "1.7.5",
+    "@mastra/ai-sdk": "1.12.1",
+    "@mastra/core": "1.86.0",
     "@mistralai/mistralai": "3.4.0",
     "@openai/agents": "0.22.0",
     "@openrouter/sdk": "1.5.137",

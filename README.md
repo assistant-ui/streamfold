@@ -170,6 +170,9 @@ field to `item_id`.
 The [Bedrock InvokeModel example](examples/README.md#bedrock-invokemodel-with-claude)
 decodes Claude's `InvokeModelWithResponseStream` `chunk.bytes` and reuses
 `streamfold/anthropic`; `streamfold/bedrock` reads ConverseStream only.
+The [Mastra example](examples/README.md#mastra-agents) converts an agent's
+native chunks with `toAISdkStream` from `@mastra/ai-sdk` and reads them with
+`streamfold/vercel-ai`.
 The Vercel AI SDK adapter uses the final `tool-call` input from `fullStream` or
 `tool-input-available` input from `toUIMessageStream()`, preserving schema defaults
 and transforms after streamed deltas. It also accepts these events without
