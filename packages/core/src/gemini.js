@@ -30,6 +30,12 @@ export const gemini = (pool = createStructuredStreamPool(), options) => {
         event.event_type === "step.start" &&
         event.step.type === "function_call"
       ) {
+        const open = callsByIndex.get(event.index);
+        if (open !== undefined) {
+          throw new Error(
+            `Gemini step.start reused index ${event.index} of function call ${open.id} before the interaction completed; use one integration per interaction and pass its events in order.`,
+          );
+        }
         const initial =
           typeof event.step.arguments === "string"
             ? event.step.arguments

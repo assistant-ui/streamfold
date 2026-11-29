@@ -456,7 +456,9 @@ composable integration value:
 The Pi integration accepts native `AssistantMessageEvent` streams. It reads
 the call ID at `partial.content[contentIndex]` on `toolcall_start` and routes
 each `toolcall_delta` to that call. If a provider supplies the ID late, the
-first visible value for that call arrives at `toolcall_end`. The end event's
+first visible value for that call arrives at `toolcall_end`. That call
+completes even when its ID repeats one completed earlier in the message, as it
+does when the ID is known at `toolcall_start`. The end event's
 `toolCall.arguments` replaces the preview, including when no delta arrived.
 Pi's `argumentsError`, an `error` event (including `aborted`), a `length`
 ending, or an open call at `done` or EOF fails the read. A tool completion
@@ -776,7 +778,11 @@ For Cohere v2, pass `client.chatStream(...)` from `CohereClientV2` to
 `readStructured` with `integration: cohere`. Both the SDK's camelCase
 `toolCalls` payloads and decoded wire `tool_calls` payloads are accepted.
 Calls are correlated by index and expose the tool-call ID. They finish at
-`tool-call-end` or EOF. A call with no argument text completes as `{}` at
+`tool-call-end` or EOF. A `tool-call-start` at an index whose call has not
+reached `tool-call-end` fails with `INTEGRATION_ERROR` and aborts pending
+calls, so no fragment reaches the wrong call. A `tool-call-delta` or
+`tool-call-end` with no started call at its index is ignored and emits
+`UNMATCHED_TOOL_EVENT`. A call with no argument text completes as `{}` at
 `tool-call-end`; at EOF without it, the reader fails with `INTEGRATION_ERROR`
 and aborts pending calls. Text
 and tool-plan events are ignored; malformed JSON and generation error messages
@@ -820,6 +826,9 @@ A `step.start` without `arguments` (or with `null` or `""`) has no placeholder:
 the call completes only from argument text, and with none it fails with
 `EMPTY_INPUT`, even after `step.stop`.
 Calls finalize at `interaction.completed`, `interaction.complete`, or EOF.
+A function-call `step.start` that reuses the index of a call not yet
+finalized, even after that call's `step.stop`, fails with `INTEGRATION_ERROR`
+and aborts pending calls.
 At EOF, a call with no argument text completes as `{}` only after its
 `step.stop`; otherwise `finish()` and `readStructured` fail with
 `INTEGRATION_ERROR` (with the call's `id`) and abort pending calls.

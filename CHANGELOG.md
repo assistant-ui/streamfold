@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Behavior change:** Cohere and Gemini fail with `INTEGRATION_ERROR` when a
+  tool call starts at an index whose call is still open: a Cohere
+  `tool-call-start` before that index's `tool-call-end`, or a Gemini
+  function-call `step.start` before the interaction completes. Previously the
+  new call replaced the open one, so the open call's remaining fragments went
+  to the new call. That failed with a parse error such as `UNEXPECTED_TOKEN`,
+  or, when the fragments happened to parse, completed the wrong call with no
+  error. Pi already rejected this shape.
+- A Cohere `tool-call-end` with no started call at its index now emits
+  `UNMATCHED_TOOL_EVENT`, as AG-UI does for an unknown `TOOL_CALL_END`.
+  Previously it was ignored without a diagnostic.
+- Complete a Pi tool call whose ID arrives late, at `toolcall_end`, when that
+  ID repeats one completed earlier in the same message. Previously the call
+  was dropped without an error; it now completes as it does when the ID is
+  known at `toolcall_start`.
 - Add a tested example for Claude on Amazon Bedrock
   `InvokeModelWithResponseStream`. Each `chunk.bytes` is an Anthropic Messages
   stream event, so `examples/bedrock-invoke-claude.mjs` decodes it and reuses

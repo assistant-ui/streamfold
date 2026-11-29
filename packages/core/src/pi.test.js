@@ -131,3 +131,26 @@ test("an end at the wrong index cannot close a different active Pi call", () => 
   assert.throws(() => stream.push(end(1, "a", {})), { code: "INTEGRATION_ERROR" });
   assert.equal(pool.size, 0);
 });
+
+test("Pi completes a late-ID call that repeats an ID completed earlier in the message", () => {
+  for (const secondId of ["a", ""]) {
+    const stream = pi();
+    stream.push(start(0, "a"));
+    stream.push(end(0, "a", { city: "Paris" }));
+    stream.push(start(1, secondId));
+    stream.push(delta(1, '{"city":'));
+    const batch = stream.pushAll(end(1, "a", { city: "Tokyo" }));
+    assert.deepEqual(
+      batch.map((update) => [update.type, update.id]),
+      secondId ? [["complete", "a"]] : [["start", "a"], ["complete", "a"]],
+    );
+    assert.deepEqual(batch.at(-1).value, { city: "Tokyo" });
+    assert.deepEqual(
+      stream.finish().map(({ id, value }) => [id, value]),
+      [
+        ["a", { city: "Paris" }],
+        ["a", { city: "Tokyo" }],
+      ],
+    );
+  }
+});
