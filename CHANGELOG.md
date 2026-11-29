@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Accept continuation chunks from OpenAI-compatible servers in
+  `openAIChatCompletions`. A later chunk for a started tool may send
+  `id: null` or `id: ""`, and the tool keeps its first ID, as it does when the
+  ID is omitted. `function.arguments: null` adds no argument text. Previously
+  these chunks failed with `INTEGRATION_ERROR` and `INVALID_CHUNK`. A different
+  nonempty ID, a first chunk without an ID, and a reused ID still fail.
+  `openAIAgents`, `openRouter`, and `mistralChat` share this handler.
 - Add a tested example for Claude on Amazon Bedrock
   `InvokeModelWithResponseStream`. Each `chunk.bytes` is an Anthropic Messages
   stream event, so `examples/bedrock-invoke-claude.mjs` decodes it and reuses

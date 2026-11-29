@@ -549,8 +549,11 @@ for await (const update of readStructured(chunks, {
 
 Create one integration per Chat Completions request. It correlates function
 arguments by choice and tool index and emits the provider's call ID. The first
-chunk for each function must carry a nonempty, unique ID. Conflicting IDs,
-invalid indices, and tool data after a finished choice fail the stream.
+chunk for each function must carry a nonempty, unique ID. Later chunks may omit
+the ID or send `null` or `""`, as some OpenAI-compatible servers do; the function
+keeps its first ID. `function.arguments: null` adds no argument text. A
+different nonempty ID, a reused ID, invalid indices, and tool data after a
+finished choice fail the stream.
 Use `pushAll` or `readStructured` to retain every update in multi-tool chunks.
 
 A choice completes only on `finish_reason: "tool_calls"` or `"stop"`, after any
@@ -757,9 +760,9 @@ For Mistral chat, pass the stream returned by `await client.chat.stream(...)`
 to `readStructured` with `integration: mistralChat`. The unreleased
 `streamfold/mistral` entry accepts decoded `MistralChatEvent` frames. It reads
 `frame.data.choices` and tracks each function by choice and tool index. A new
-pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder can
-continue a known pair, as can its original ID. Conflicting IDs or reuse at
-another pair fail with `INTEGRATION_ERROR`.
+pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder or an
+empty ID can continue a known pair, as can its original ID. Conflicting IDs or
+reuse at another pair fail with `INTEGRATION_ERROR`.
 
 String arguments stream as deltas. A whole argument object supersedes earlier
 deltas and seals the call's arguments. The adapter emits its final value on
