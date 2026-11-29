@@ -31,7 +31,7 @@ import { agUI } from "streamfold/ag-ui";
 import { anthropic } from "streamfold/anthropic";
 import { cohere } from "streamfold/cohere";
 import { gemini } from "streamfold/gemini";
-import { langchain } from "streamfold/langchain";
+import { langchain, langchainStreamEvents } from "streamfold/langchain";
 import { openAI, openAIChatCompletions } from "streamfold/openai";
 import type { AgUiToolCallEvent } from "streamfold/ag-ui";
 import type { AssistantUiStreamEvent } from "streamfold/assistant-ui";
@@ -318,6 +318,14 @@ createStructuredStream(langchain).pushAll({
   tool_call_chunks: [{ type: undefined, index: undefined, id: maybeString, name: undefined, args: maybeString }],
 });
 createStructuredStream(langchain).pushAll({ tool_call_chunks: undefined });
+createStructuredStream(langchainStreamEvents).pushAll({
+  event: "content-block-delta",
+  index: 0,
+  delta: { type: "block-delta", fields: { type: "tool_call_chunk", args: "{" } },
+});
+createStructuredStream(langchainStreamEvents).pushAll({ event: "message-finish" });
+// @ts-expect-error Stream events carry their type in `event`.
+createStructuredStream(langchainStreamEvents).pushAll({ type: "content-block-start" });
 createStructuredStream(openAIChatCompletions).pushAll({
   choices: [{
     index: 0,

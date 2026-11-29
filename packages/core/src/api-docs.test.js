@@ -10,7 +10,7 @@ import { bedrock } from "./bedrock.js";
 import { cohere } from "./cohere.js";
 import { gemini } from "./gemini.js";
 import { mistralChat } from "./mistral.js";
-import { langchain } from "./langchain.js";
+import { langchain, langchainStreamEvents } from "./langchain.js";
 import { openAI, openAIChatCompletions } from "./openai.js";
 import { openRouter } from "./openrouter.js";
 import { vercelAI } from "./vercel-ai.js";
@@ -88,6 +88,28 @@ const adapters = {
     start: [{ tool_call_chunks: [{ index: 0, id, name: "weather", args: "" }] }],
     delta: (text) => ({ tool_call_chunks: [{ index: 0, args: text }] }),
     close: () => [],
+  },
+  "LangChain stream events": {
+    integration: langchainStreamEvents,
+    start: [
+      { event: "message-start", id: "run-1" },
+      { event: "content-block-start", index: 0, content: { type: "tool_call_chunk", id, name: "weather", args: "" } },
+    ],
+    delta: (text) => ({ event: "content-block-delta", index: 0, delta: { type: "tool-call-delta", args: text } }),
+    // The finished block @langchain/core's finalizeContentBlock builds from the text.
+    close: (text) => {
+      let args;
+      try {
+        args = JSON.parse(text);
+      } catch {
+        return [{
+          event: "content-block-finish",
+          index: 0,
+          content: { type: "invalid_tool_call", id, name: "weather", args: text, error: "Failed to parse tool call arguments as JSON" },
+        }];
+      }
+      return [{ event: "content-block-finish", index: 0, content: { type: "tool_call", id, name: "weather", args } }];
+    },
   },
   "assistant-ui": {
     integration: assistantUI,

@@ -81,7 +81,46 @@ call numbers its tool calls from index 0. One `langchain()` reader routes
 id-less fragments by index, so starting the second call closes the first one
 early and sends the first call's next fragment to the second. With a
 no-argument tool, the two calls swap values and nothing fails.
-[`langgraph.mjs`](./langgraph.mjs) gives each model call its own reader and pool:
+[`langgraph.mjs`](./langgraph.mjs) gives each model call its own reader and pool.
+
+With LangGraph 1.3.0 or newer, use `graph.streamEvents(input, { version: "v3" })`.
+Its `run.messages` already yields one handle per model call, and each tool call
+ends with its own `content-block-finish`, so arguments complete when the model
+finishes them instead of when the graph ends. `readRunToolInputs` reads every
+handle at the same time with `langchainStreamEvents`, which is unreleased: use
+the candidate package from this checkout.
+
+```js
+import { readRunToolInputs } from "./langgraph.mjs";
+
+const controller = new AbortController();
+const run = await graph.streamEvents(input, {
+  version: "v3",
+  signal: controller.signal,
+});
+try {
+  for await (const update of readRunToolInputs(run, { signal: controller.signal })) {
+    console.log(update.node, update.id, update.partialValue);
+  }
+} finally {
+  // Stops the graph if the loop ends early. LangGraph 1.7.5's run.abort() doesn't.
+  controller.abort();
+}
+```
+
+Updates add the handle's `node` and `namespace`. An `invalid_tool_call`, an
+`error` event, a call cut off before its `content-block-finish`, or a snapshot
+that rewrites arguments already shown fails the read and stops the other
+readers, but not the graph. A model that throws rejects the read with its
+error. Core finishes a no-argument call as `invalid_tool_call` and leaves it
+out of `tool_calls`, so the read fails for it too. A model that doesn't stream
+yields its `tool_call` content blocks whole; calls kept only in `tool_calls`
+yield nothing. The root `run.messages` holds model calls made directly by the
+graph's nodes; read a subgraph's calls from its own `messages` in
+`run.subgraphs`.
+
+On older LangGraph versions, or with `graph.stream`, read
+`streamMode: "messages"` instead:
 
 ```js
 import { readToolInputs } from "./langgraph.mjs";
@@ -133,16 +172,30 @@ try {
 }
 ```
 
+`langGraphMessages()` follows the custom adapter contract in
+[API.md](../API.md#custom-adapters). Invalid options such as `{ maxBytes: 0 }`
+throw `INVALID_OPTIONS` when you call it, even if the stream turns out to be
+text-only. After `finish()`, a second `finish()` returns `[]`; after
+`finish()` or `dispose()`, `pushAll` throws.
+
 Run `node --test examples/langgraph.test.mjs` without credentials. The tests
 build real `@langchain/langgraph` 1.7.5 graphs whose nodes call a scripted
 `BaseChatModel`, not a provider integration. It streams `AIMessageChunk` tool
 call chunks in a fixed interleaving. The tests cover interleaved index-0 calls
 from parallel nodes, two tool calls in one message, a repeated provider message
 ID, two model calls in one node, a node that fails mid-call, abort, early exit,
-and a multi-mode stream, and check that no parser stays active. `pnpm
-typecheck` checks the example against LangGraph's stream types. The example
-uses only published APIs, and its split tests also pass against
-`streamfold@0.1.21`. No live model request was made.
+and a multi-mode stream, and check that no parser stays active. Others check
+invalid options and a finished or disposed reader. `pnpm
+typecheck` checks the example against LangGraph's stream types. The
+messages-mode helpers use only published APIs, and their split tests also pass
+against `streamfold@0.1.21`. No live model request was made.
+
+The v3 tests read the same scripted chunks after core converts them to
+`tool-call-delta` slices. A second scripted model emits `ChatModelStreamEvent`s
+itself, for `block-delta` snapshots and `error` events. They cover one call in
+fragments, two calls in one model call, parallel nodes, snapshots,
+`invalid_tool_call`, an `error` event, a model that throws, a model that
+doesn't stream, abort, and early exit.
 
 ## Pi native events (unreleased)
 
@@ -567,7 +620,12 @@ ignored. Consume the SDK stream once: if you also need text or metrics, decode
 The SDK throws mid-stream exceptions from its iterator as its own classes, such
 as `ThrottlingException` and `ModelStreamErrorException`. The reader rethrows
 them unchanged and discards pending inputs; completed inputs are not retracted.
-A chunk without `bytes` fails with a `TypeError`.
+A chunk without `bytes`, or whose bytes aren't UTF-8 JSON, fails the
+integration like an Anthropic `error` event: the read rejects with
+`code: "INTEGRATION_ERROR"`, `adapter: "anthropic"`, and `eventType: "error"`,
+`onDiagnostic` receives `STREAM_ERROR`, and pending inputs are discarded. The
+decoding `TypeError` or `SyntaxError` is the error's `cause`. A manual
+`bedrockInvokeClaude` stream then rethrows that error from every later call.
 
 Pass the same signal to `client.send` and the reader. Aborting during a pending
 read rejects with the signal's reason and aborts the request. Breaking out of
@@ -580,8 +638,9 @@ It sends requests through `@aws-sdk/client-bedrock-runtime` 3.1161.0 with an
 offline request handler that returns event-stream bytes, so the SDK's own
 deserializer runs. It covers one call in fragments, text before a call, two
 calls, mid-stream `throttlingException` and `modelStreamErrorException`, the
-final metrics chunk, a chunk without bytes, aborting a pending read, and leaving
-early; each ends with no streams left in the pool. `pnpm typecheck` checks the
+final metrics chunk, chunks without bytes or with bytes that aren't UTF-8 JSON,
+aborting a pending read, and leaving early; each ends with no streams left in
+the pool. `pnpm typecheck` checks the
 example against the SDK's `ResponseStream` type. No live Bedrock request was
 made.
 

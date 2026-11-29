@@ -7,18 +7,24 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 
 /**
  * Each `chunk.bytes` from Claude is one Anthropic Messages stream event as JSON.
+ * A chunk that doesn't decode becomes an Anthropic `error` event, so the
+ * integration fails the read the way it does for a provider error.
  * @param {ResponseStream} part
  */
 function decodeEvent(part) {
-  const bytes = part.chunk?.bytes;
-  if (bytes === undefined) {
-    throw new TypeError(
-      "Expected a Bedrock `chunk` with `bytes`. Pass `response.body` from " +
-        "`InvokeModelWithResponseStreamCommand` for a Claude model.",
-      { cause: part },
-    );
+  try {
+    const bytes = part.chunk?.bytes;
+    if (bytes === undefined) {
+      throw new TypeError(
+        "Expected a Bedrock `chunk` with `bytes`. Pass `response.body` from " +
+          "`InvokeModelWithResponseStreamCommand` for a Claude model.",
+        { cause: part },
+      );
+    }
+    return JSON.parse(decoder.decode(bytes));
+  } catch (error) {
+    return { type: "error", error };
   }
-  return JSON.parse(decoder.decode(bytes));
 }
 
 /** @type {import("streamfold").BatchStructuredStreamIntegration<ResponseStream>} */

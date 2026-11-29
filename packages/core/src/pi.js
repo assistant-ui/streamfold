@@ -48,7 +48,11 @@ export const pi = (pool = createStructuredStreamPool(), options) => {
             );
           }
           ids.delete(index);
-          return calls.complete(id, () => JSON.stringify(event.toolCall.arguments));
+          const text = JSON.stringify(event.toolCall.arguments);
+          // A late ID can repeat one completed earlier in this message. Start
+          // the call here so completion deduplication doesn't drop it.
+          if (!startedId) calls.start(id, text);
+          return calls.complete(id, () => text);
         }
         case "error":
           throw new Error(event.error.errorMessage ?? `Pi stream ${event.reason}`, {
