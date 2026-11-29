@@ -47,7 +47,7 @@
     "@openrouter/sdk": "1.5.137",
     "@strands-agents/sdk": "1.27.0",
     "ai": "7.0.166",
-    "assistant-stream": "0.3.54",
+    "assistant-stream": "0.3.59",
     "bumpp": "^12.3.0",
     "cohere-ai": "8.3.1",
     "fast-check": "4.10.2",
