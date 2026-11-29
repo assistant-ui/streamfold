@@ -104,7 +104,8 @@ export const createIntegration = (
     receivedEvents = true;
     batch = collect ? [] : undefined;
     try {
-      const type = event?.type ?? event?.event_type;
+      // LangChain's ChatModelStreamEvent names its type `event`.
+      const type = event?.type ?? event?.event_type ?? event?.event;
       eventType =
         typeof type === "string"
           ? type
