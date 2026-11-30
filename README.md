@@ -265,7 +265,11 @@ pnpm pack:check
 ```
 
 Benchmarks and the local dashboard are available through `pnpm bench`,
-`pnpm bench:sdk`, and `pnpm dashboard`.
+`pnpm bench:sdk`, and `pnpm dashboard`. The dashboard listens on
+<http://127.0.0.1:4317> (`PORT` changes the port) and shows the results of the
+last `pnpm bench` run. It serves only its own pages, those results, and the
+package source its pages import, and it answers only requests addressed to
+`127.0.0.1` or `localhost` on its port.
 
 Streamfold is pre-1.0 and has not received a security audit. Treat parsed
 values as untrusted input and validate them before tool execution.
