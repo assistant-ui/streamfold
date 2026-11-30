@@ -20,11 +20,9 @@ export const assistantUI = (pool = createStructuredStreamPool(), options) => {
         throw new Error("Assistant generation failed", { cause: event });
       }
       if (event.type === "part-start") {
-        // The SDK appends every part in arrival order, including explicitly addressed parts.
-        const key = event.path.length === 0
-          ? String(nextPartIndex)
-          : pathKey(event.path);
-        nextPartIndex++;
+        // The SDK appends every part in arrival order and ignores a start's own path,
+        // so later deltas reach a part by its arrival index, even when a start reuses a path.
+        const key = String(nextPartIndex++);
         if (event.part.type === "tool-call") {
           idsByPath.set(key, event.part.toolCallId);
           return calls.start(event.part.toolCallId);

@@ -22,6 +22,12 @@ export const bedrock = (pool = createStructuredStreamPool(), options) => {
           calls.unmatched("Tool block start has no content block index");
           return undefined;
         }
+        const open = idsByIndex.get(start.contentBlockIndex);
+        if (open !== undefined) {
+          throw new Error(
+            `Bedrock contentBlockStart reused contentBlockIndex ${start.contentBlockIndex} while tool use ${open} is open; use one integration per response and pass its events in order.`,
+          );
+        }
         const id = start.start.toolUse.toolUseId;
         if (id !== undefined) idsByIndex.set(start.contentBlockIndex, id);
         return emptyArguments.start(calls.start(id), id);

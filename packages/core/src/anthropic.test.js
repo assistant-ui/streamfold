@@ -187,3 +187,55 @@ test("Anthropic MCP initial inputs retain byte/depth limits and clean up failure
     }
   }
 });
+
+test("Anthropic rejects a tool block start at an index whose block is still open", async () => {
+  for (const type of ["tool_use", "server_tool_use", "mcp_tool_use"]) {
+    for (const [before, after] of [
+      [[], [delta(0, '{"city":"Paris"}'), stop(0)]],
+      [[delta(0, '{"city":"Paris"}')], [stop(0)]],
+    ]) {
+      const updates = [];
+      const diagnostics = [];
+      await assert.rejects(async () => {
+        for await (const update of readStructured([start(0, "first", type), ...before, start(0, "second", type), ...after], {
+          integration: anthropic,
+          onDiagnostic: (event) => diagnostics.push(event.code),
+        })) updates.push(update);
+      }, (error) => {
+        assert.equal(error.code, "INTEGRATION_ERROR");
+        assert.equal(error.adapter, "anthropic");
+        assert.equal(error.eventType, "content_block_start");
+        assert.match(error.message, /content_block_start reused index 0 while tool call first is open; use one integration per response/);
+        return true;
+      });
+      assert.deepEqual(updates.map(({ type, id }) => [type, id]), [
+        ["start", "first"], ...before.map(() => ["update", "first"]),
+      ]);
+      assert.deepEqual(diagnostics, ["STREAM_ERROR"]);
+    }
+  }
+
+  const pool = createStructuredStreamPool();
+  const stream = anthropic(pool);
+  stream.push(start(0, "first"));
+  let failure;
+  assert.throws(() => stream.pushAll(start(0, "second")), (error) => {
+    failure = error;
+    return error.code === "INTEGRATION_ERROR";
+  });
+  assert.equal(pool.size, 0);
+  assert.throws(() => stream.push(delta(0, '{"city":"Paris"}')), (error) => error === failure);
+  assert.throws(() => stream.finish(), (error) => error === failure);
+});
+
+test("Anthropic starts a new tool block at an index whose block already stopped", async () => {
+  const updates = [];
+  for await (const update of readStructured([
+    start(0, "first"), delta(0, '{"city":"Paris"}'), stop(0),
+    start(0, "second"), delta(0, '{"city":"Tokyo"}'), stop(0),
+  ], { integration: anthropic })) updates.push(update);
+  assert.deepEqual(
+    updates.filter(({ type }) => type === "complete").map(({ id, value }) => [id, value]),
+    [["first", { city: "Paris" }], ["second", { city: "Tokyo" }]],
+  );
+});

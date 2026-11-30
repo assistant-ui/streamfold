@@ -19,6 +19,12 @@ export const anthropic = (pool = createStructuredStreamPool(), options) => {
           event.content_block.type === "server_tool_use" ||
           event.content_block.type === "mcp_tool_use")
       ) {
+        const open = callsByIndex.get(event.index);
+        if (open !== undefined) {
+          throw new Error(
+            `Anthropic content_block_start reused index ${event.index} while tool call ${open.id} is open; use one integration per response and pass its events in order.`,
+          );
+        }
         callsByIndex.set(event.index, {
           id: event.content_block.id,
           initialArguments: JSON.stringify(event.content_block.input),

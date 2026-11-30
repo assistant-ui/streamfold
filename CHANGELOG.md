@@ -10,6 +10,26 @@
   type changed").
   Custom tools and any other non-function type are still skipped.
   `openAIAgents`, `openRouter`, and `mistralChat` share this handler.
+- **Behavior change:** Anthropic and Bedrock fail with `INTEGRATION_ERROR`
+  when a tool block starts at an index whose block is still open: an Anthropic
+  `content_block_start` before that index's `content_block_stop`, or a Bedrock
+  `contentBlockStart` before its `contentBlockStop`. The error names the index,
+  the open call's ID, and the fix, and nothing is emitted for the new call.
+  Previously the new call replaced the open one, so the open call's argument
+  deltas completed the new call's ID and the read then failed with
+  `EMPTY_INPUT` (Anthropic) or `INTEGRATION_ERROR` (Bedrock). In Anthropic,
+  when those deltas arrived before the second start, the new call completed as
+  `{}` from its initial `input` with no error at all. Cohere and Gemini already
+  reject this shape.
+- **Behavior change:** assistant-ui places every `part-start` at the next index
+  in arrival order and ignores its own path, as assistant-stream's
+  `AssistantMessageAccumulator` does. Previously an explicit path naming a part
+  that was still open replaced it, so the second call completed with the first
+  call's arguments and the read then failed with `EMPTY_INPUT`, while the SDK
+  kept both calls apart. A start that reuses a closed part's path also takes
+  the next index now: deltas sent to that index reach the new call instead of
+  failing with `EMPTY_INPUT`, and deltas still sent to the reused path no
+  longer reach it, matching the SDK.
 - Add `strands` from `streamfold/strands` for Strands Agents. Pass
   `agent.stream()` from `@strands-agents/sdk` directly, or a model's raw
   `stream()`. Tool input now streams as partial values, such as
