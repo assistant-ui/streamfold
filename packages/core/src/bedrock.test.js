@@ -149,3 +149,52 @@ test("Bedrock still rejects incomplete argument text after whitespace", () => {
   stream.push(delta(0, '{"city":'));
   assert.throws(() => stream.push(stop(0)), { code: "INCOMPLETE_JSON" });
 });
+
+test("Bedrock rejects a tool block start at an index whose block is still open", async () => {
+  for (const [before, after] of [
+    [[], [delta(0, '{"city":"Paris"}'), stop(0)]],
+    [[delta(0, '{"city":"Paris"}')], [stop(0)]],
+  ]) {
+    const updates = [];
+    const diagnostics = [];
+    await assert.rejects(async () => {
+      for await (const update of readStructured([start(0, "first"), ...before, start(0, "second"), ...after], {
+        integration: bedrock,
+        onDiagnostic: (event) => diagnostics.push(event.code),
+      })) updates.push(update);
+    }, (error) => {
+      assert.equal(error.code, "INTEGRATION_ERROR");
+      assert.equal(error.adapter, "bedrock");
+      assert.match(error.message, /contentBlockStart reused contentBlockIndex 0 while tool use first is open; use one integration per response/);
+      return true;
+    });
+    assert.deepEqual(updates.map(({ type, id }) => [type, id]), [
+      ["start", "first"], ...before.map(() => ["update", "first"]),
+    ]);
+    assert.deepEqual(diagnostics, ["STREAM_ERROR"]);
+  }
+
+  const pool = createStructuredStreamPool();
+  const stream = bedrock(pool);
+  stream.push(start(0, "first"));
+  let failure;
+  assert.throws(() => stream.pushAll(start(0, "second")), (error) => {
+    failure = error;
+    return error.code === "INTEGRATION_ERROR";
+  });
+  assert.equal(pool.size, 0);
+  assert.throws(() => stream.push(delta(0, '{"city":"Paris"}')), (error) => error === failure);
+  assert.throws(() => stream.finish(), (error) => error === failure);
+});
+
+test("Bedrock starts a new tool block at an index whose block already stopped", async () => {
+  const updates = [];
+  for await (const update of readStructured([
+    start(0, "first"), delta(0, '{"city":"Paris"}'), stop(0),
+    start(0, "second"), stop(0),
+  ], { integration: bedrock })) updates.push(update);
+  assert.deepEqual(
+    updates.filter(({ type }) => type === "complete").map(({ id, value }) => [id, value]),
+    [["first", { city: "Paris" }], ["second", {}]],
+  );
+});
