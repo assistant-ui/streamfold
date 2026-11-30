@@ -6,22 +6,24 @@ validate a tool schema, or execute tools. A host parser hook is a separate
 integration point.
 
 This matrix records the pinned SDK versions and local evidence checked on
-2026-11-18, with Mistral chat, the Agents Runner, and OpenRouter checked on 2026-11-25 and
-Strands Agents on 2026-11-29. No live model request was made for this review.
+2026-11-18, with Mistral chat, the Agents Runner, and OpenRouter checked on 2026-11-25,
+Strands Agents on 2026-11-29, and Mistral Conversations on 2026-11-30. No live
+model request was made for this review.
 Fixture compatibility does not guarantee support for every model or future SDK
 version.
 
 ## Event adapters
 
 Nine adapter subpaths shipped by Streamfold 0.1.19. The additional Chat
-Completions export requires 0.1.20 or newer. The six new entries (Pi, OpenAI Agents, OpenRouter, Mistral chat,
-LangChain stream events, and Strands Agents) are unreleased and absent from 0.1.21. SDKs remain application dependencies.
+Completions export requires 0.1.20 or newer. The seven new entries (Pi, OpenAI Agents, OpenRouter, Mistral chat,
+Mistral Conversations, LangChain stream events, and Strands Agents) are unreleased and absent from 0.1.21. SDKs remain application dependencies.
 
 | Event source | Import | SDK tested | Evidence |
 | --- | --- | --- | --- |
 | assistant-stream chunks | `streamfold/assistant-ui` | `assistant-stream` 0.3.54 | Partial-value and field-state conformance; event/lifecycle fixtures; production demo |
 | Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.166 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, and failure tests |
 | Mistral `chat.stream` | `streamfold/mistral` (`mistralChat`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder, interleaved IDs, whole argument objects, truncation, stalled reader cancellation |
+| Mistral Conversations `startStream`, `appendStream`, `restartStream` | `streamfold/mistral` (`mistralConversations`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder for all three methods, interleaved parallel calls, the SDK's `UNKNOWN` fallback, error events, EOF before `conversation.response.done`, stalled reader cancellation, SDK types |
 | OpenAI Responses | `streamfold/openai` (`openAI`) | `openai` 7.47.0 | Real SDK SSE decoder with synthetic responses, remote MCP calls, failures, and incomplete endings |
 | OpenAI Chat Completions | `streamfold/openai` (`openAIChatCompletions`, since 0.1.20) | `openai` 7.47.0 | 21 focused protocol/SDK tests, 8 packed-package SDK tests, Chrome smoke |
 | Hugging Face `chatCompletionStream` | `streamfold/openai` (`openAIChatCompletions`; `id: null` continuation chunks need #234, unreleased) | `@huggingface/inference` 4.13.33 source read, not installed or run | Chat Completions handler tests for `id: null` and `id: ""` continuation chunks; no Hugging Face SDK, router, or provider test |
@@ -55,6 +57,16 @@ the first one stops when the model makes parallel calls. Strands then runs only
 the last call, and `streamfold/strands` fails the read instead of guessing.
 Leaving the loop early closes the agent stream but does not cancel the provider
 request; pass the same signal as the agent's `cancelSignal`.
+
+Mistral Conversations streams send no per-call end event in
+`@mistralai/mistralai` 3.4.0: the SDK's `SSETypes` lists `function.call.delta`
+but no function-call `done`. `mistralConversations` therefore completes every
+call at `conversation.response.done` and fails the read when the stream ends
+first. The SDK turns an event that fails its schema into an `UNKNOWN` object,
+and defaults an omitted `output_index` to 0, so parallel calls without one
+collide at index 0. The adapter fails the read in both cases rather than drop
+or misroute argument text. The fixtures follow the SDK's schemas, not a
+recorded Mistral response.
 
 Mistral Responses also works through the maintained
 [`examples/mistral.mjs`](examples/mistral.mjs) normalization layer, tested with

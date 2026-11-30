@@ -119,6 +119,39 @@ for (const protocol of ["Chat Completions", "Responses"]) {
   });
 }
 
+for (const [label, firstType, nextType] of [
+  ["every chunk", null, null],
+  ["the first chunk only", null, undefined],
+  ["a continuation only", "function", null],
+]) {
+  test(`Chat Runner streams a function sent with type: null on ${label}`, async () => {
+    const events = chatChunks("call-weather", "weather", '{"city":"Pa', 'ris"}');
+    const [first, next] = events.map((event) => event.choices[0].delta.tool_calls?.[0]);
+    first.type = firstType;
+    if (nextType !== undefined) next.type = nextType;
+    const updates = [];
+    const finalOutput = await previewWeather(
+      new OpenAIChatCompletionsModel(
+        client(async () => sse(events)),
+        "fixture",
+      ),
+      new AbortController().signal,
+      (update) => updates.push(update),
+    );
+    assert.deepEqual(
+      updates.map(({ type, id }) => [type, id]),
+      [
+        ["start", "call-weather"],
+        ["update", "call-weather"],
+        ["update", "call-weather"],
+        ["complete", "call-weather"],
+      ],
+    );
+    assert.deepEqual(updates.at(-1).value, { city: "Paris" });
+    assert.equal(finalOutput, "Sunny in Paris");
+  });
+}
+
 test("Chat Runner reuses choice and tool index zero across an agent handoff", async () => {
   const turns = [
     chatChunks("call-handoff", "transfer_to_Weather", "{", "}"),

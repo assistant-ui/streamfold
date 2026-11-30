@@ -10,7 +10,7 @@ const MAX_LIMIT = 0xffff_ffff;
 // The Rust parser encodes path lengths as 16-bit integers.
 const MAX_DEPTH = 0xffff;
 
-const describe = (value) => {
+export const describe = (value) => {
   if (typeof value === "string") return JSON.stringify(value);
   if (typeof value === "bigint") return `${value}n`;
   if (typeof value === "function") return "a function";

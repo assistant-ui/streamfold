@@ -580,6 +580,52 @@ for await (const update of readToolInputs(source, { signal: controller.signal })
 Run `node --test examples/mistral-chat.test.mjs` for an offline example using
 the SDK decoder, including a stalled body read cancelled by the caller.
 
+## Mistral conversations
+
+The unreleased `mistralConversations` export from `streamfold/mistral` reads
+the streams returned by `client.beta.conversations.startStream`,
+`appendStream`, and `restartStream`. `mistralChat` gives no updates for these
+frames. The following example runs alongside
+[mistral-conversations.mjs](./mistral-conversations.mjs) with
+`@mistralai/mistralai@3.4.0`, a tool-capable `MISTRAL_MODEL`, and
+`MISTRAL_API_KEY`.
+
+```js
+import { Mistral } from "@mistralai/mistralai";
+import { readToolInputs } from "./mistral-conversations.mjs";
+
+const client = new Mistral({ apiKey: process.env.MISTRAL_API_KEY });
+const controller = new AbortController();
+const events = await client.beta.conversations.startStream({
+  model: process.env.MISTRAL_MODEL,
+  inputs: "What's the weather in Paris and Rome?",
+  tools: [{ type: "function", function: {
+    name: "weather",
+    parameters: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+  } }],
+}, { signal: controller.signal });
+
+for await (const update of readToolInputs(events, { signal: controller.signal })) {
+  console.log(update.id, update.type, update.partialValue);
+}
+```
+
+Each update's `id` is the call's `toolCallId`; answer it with a
+`function.result` entry through `appendStream`, and read that stream with a
+new `readToolInputs` call. Parallel calls stream side by side, keyed by output
+index, and all complete at `conversation.response.done`. A stream that ends
+before that event, a `conversation.response.error`, and a delta that can't be
+routed to one call reject the read and discard pending inputs. The example
+does not run tools or validate their schema.
+
+Run `node --test examples/mistral-conversations.test.mjs` for an offline check
+through the SDK's own SSE decoder for all three stream methods. It covers
+interleaved parallel calls, a delta the SDK can't decode, an error event, EOF
+before `conversation.response.done`, an omitted `output_index`, and a stalled
+body read cancelled by the caller. `pnpm typecheck` checks the SDK's stream
+types against the example and `mistralConversations`. No live model request
+was made.
+
 ## Mistral Responses
 
 [`mistral.mjs`](./mistral.mjs) accepts the asynchronous stream returned by

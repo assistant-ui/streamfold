@@ -66,8 +66,9 @@ export const createChatCompletionsHandler = ({
         let ids = choices.get(choice.index);
         for (const tool of tools) {
           requireIndex(tool.index, "tool.index");
+          // `type: null` means the same as an omitted type, like a null id below.
           if (
-            (tool.type !== undefined && tool.type !== "function") ||
+            (tool.type != null && tool.type !== "function") ||
             tool.custom !== undefined
           ) {
             if (ids?.has(tool.index))

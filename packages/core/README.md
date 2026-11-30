@@ -47,6 +47,8 @@ replaced during UTF-8 encoding. Use JSON Unicode escapes for unpaired code units
 (as produced by `JSON.stringify`).
 
 For Mistral `chat.stream`, use `mistralChat` from `streamfold/mistral` (unreleased).
+For Mistral Conversations streams (`client.beta.conversations.startStream`,
+`appendStream`, `restartStream`), use `mistralConversations` from the same entry.
 
 Use `streamfold/assistant-ui`, `streamfold/vercel-ai`, `streamfold/openai`,
 `streamfold/anthropic`, `streamfold/cohere`, `streamfold/bedrock`,

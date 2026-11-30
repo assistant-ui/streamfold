@@ -91,7 +91,7 @@ Streamfold includes isolated adapters for decoded SDK events:
 | --- | --- |
 | `streamfold/assistant-ui` | assistant-stream |
 | `streamfold/vercel-ai` | Vercel AI SDK |
-| `streamfold/mistral` | Mistral `chat.stream` via `mistralChat` (unreleased) |
+| `streamfold/mistral` | Mistral `chat.stream` via `mistralChat`, Conversations streams via `mistralConversations` (unreleased) |
 | `streamfold/openai` | OpenAI Responses; Chat Completions via `openAIChatCompletions` (since 0.1.20) |
 | `streamfold/openai-agents` (unreleased) | OpenAI Agents Runner tool arguments from Chat Completions and Responses |
 | `streamfold/openrouter` (unreleased) | Native OpenRouter `chat.send` function tool streams |
@@ -265,7 +265,11 @@ pnpm pack:check
 ```
 
 Benchmarks and the local dashboard are available through `pnpm bench`,
-`pnpm bench:sdk`, and `pnpm dashboard`.
+`pnpm bench:sdk`, and `pnpm dashboard`. The dashboard listens on
+<http://127.0.0.1:4317> (`PORT` changes the port) and shows the results of the
+last `pnpm bench` run. It serves only its own pages, those results, and the
+package source its pages import, and it answers only requests addressed to
+`127.0.0.1` or `localhost` on its port.
 
 Streamfold is pre-1.0 and has not received a security audit. Treat parsed
 values as untrusted input and validate them before tool execution.
