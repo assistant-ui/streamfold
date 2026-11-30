@@ -9,7 +9,7 @@ import { assistantUI } from "./assistant-ui.js";
 import { bedrock } from "./bedrock.js";
 import { cohere } from "./cohere.js";
 import { gemini } from "./gemini.js";
-import { mistralChat } from "./mistral.js";
+import { mistralChat, mistralConversations } from "./mistral.js";
 import { langchain, langchainStreamEvents } from "./langchain.js";
 import { openAI, openAIChatCompletions } from "./openai.js";
 import { openRouter } from "./openrouter.js";
@@ -147,6 +147,12 @@ const adapters = {
     start: [{ data: { choices: [{ index: 0, delta: { toolCalls: [{ index: 0, id, function: { name: "weather", arguments: "" } }] }, finishReason: null }] } }],
     delta: (text) => ({ data: { choices: [{ index: 0, delta: { toolCalls: [{ index: 0, id: "null", function: { name: "weather", arguments: text } }] }, finishReason: null }] } }),
     close: () => [{ data: { choices: [{ index: 0, delta: {}, finishReason: "tool_calls" }] } }],
+  },
+  "Mistral conversations": {
+    integration: mistralConversations,
+    start: [{ event: "function.call.delta", data: { type: "function.call.delta", outputIndex: 0, id: "fc", name: "weather", toolCallId: id, arguments: "" } }],
+    delta: (text) => ({ event: "function.call.delta", data: { type: "function.call.delta", outputIndex: 0, id: "fc", name: "weather", toolCallId: id, arguments: text } }),
+    close: () => [{ event: "conversation.response.done", data: { type: "conversation.response.done", usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } } }],
   },
   "OpenRouter chat": {
     integration: openRouter,
