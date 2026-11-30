@@ -24,9 +24,10 @@ LangChain stream events, and Strands Agents) are unreleased and absent from 0.1.
 | Mistral `chat.stream` | `streamfold/mistral` (`mistralChat`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder, interleaved IDs, whole argument objects, truncation, stalled reader cancellation |
 | OpenAI Responses | `streamfold/openai` (`openAI`) | `openai` 7.47.0 | Real SDK SSE decoder with synthetic responses, remote MCP calls, failures, and incomplete endings |
 | OpenAI Chat Completions | `streamfold/openai` (`openAIChatCompletions`, since 0.1.20) | `openai` 7.47.0 | 21 focused protocol/SDK tests, 8 packed-package SDK tests, Chrome smoke |
+| Hugging Face `chatCompletionStream` | `streamfold/openai` (`openAIChatCompletions`; `id: null` continuation chunks need #234, unreleased) | `@huggingface/inference` 4.13.33 source read, not installed or run | Chat Completions handler tests for `id: null` and `id: ""` continuation chunks; no Hugging Face SDK, router, or provider test |
 | OpenAI Agents Runner (unreleased) | `streamfold/openai-agents` (`openAIAgents`) | `@openai/agents` 0.22.0, `openai` 7.47.0 | Offline Runner and HTTP SSE decoders, handoff across turns, failure, cancellation and final output |
 | OpenRouter chat | `streamfold/openrouter` (`openRouter`, unreleased) | `@openrouter/sdk` 1.5.137 (pinned), 1.5.141 (separate fixture run) | Native `chat.send` SSE decoder, interleaved calls, error chunks, length truncation, pending-read cancellation |
-| Anthropic Messages and beta Messages | `streamfold/anthropic` | `@anthropic-ai/sdk` 1.9.0 | Real SDK stream decoding, initial inputs, JSON deltas, server tools, and beta MCP tool inputs |
+| Anthropic Messages and beta Messages | `streamfold/anthropic` | `@anthropic-ai/sdk` 1.14.0 | Real SDK stream decoding, initial inputs, JSON deltas, server tools, beta MCP tool inputs, and `toolRunner` turns |
 | Cohere v2 Chat | `streamfold/cohere` | `cohere-ai` 8.3.1 | Real SDK SSE decoder, camelCase conversion, interleaved calls, no-argument calls, terminal failures |
 | Amazon Bedrock ConverseStream | `streamfold/bedrock` | `@aws-sdk/client-bedrock-runtime` 3.1161.0 | Real SDK event-stream serialization/deserialization through an injected request handler, including tool blocks without input deltas |
 | Gemini Interactions | `streamfold/gemini` | `@google/genai` 3.5.0 | Real SDK Interactions SSE decoder, streamed arguments and terminal outcomes |
@@ -111,6 +112,51 @@ scripted chat models cover one call in fragments, two calls in one model call,
 parallel nodes, snapshot deltas, `invalid_tool_call`, an `error` event, a model
 that throws, a model that doesn't stream, abort, and early exit. No provider
 chat model integration was tested.
+
+Runs on a LangGraph server work through `readRemoteToolInputs` in
+[`examples/langgraph.mjs`](examples/langgraph.mjs), checked on 2026-11-30 with
+`@langchain/langgraph-sdk` 1.17.0, now pinned, and its `@langchain/core` 1.4.1
+peer. `client.runs.stream(threadId, assistantId, { streamMode: "messages-tuple" })`
+yields `messages` parts holding the same `[message, metadata]` tuples as the
+local messages stream mode, so one `langchain()` reader per model call keeps
+parallel nodes' calls apart. From the SDK's source and tests:
+
+- It yields a failed run's `error` part instead of throwing. The example fails
+  the read on it; passing only `messages` parts on would complete arguments
+  for a failed run.
+- Returning from its stream releases the reader but leaves the response body
+  open, so the example aborts the request when the loop ends.
+- `useStream`'s message manager re-parses a message's accumulated tool call
+  arguments at most once every 50 ms (`TOOL_CALL_REFRESH_MS` in
+  `dist/ui/messages.js`). `client.runs.stream` parses no arguments.
+
+The real `Client` ran against a mocked `fetch` whose tuples were recorded from
+a real LangGraph 1.7.5 graph's messages stream. No LangGraph server was run,
+and the server's own serialization was not checked.
+
+Anthropic's `client.beta.messages.toolRunner({ ...params, stream: true })` works
+through [`examples/anthropic-tool-runner.mjs`](examples/anthropic-tool-runner.mjs),
+checked on 2026-11-30 with `@anthropic-ai/sdk` 1.14.0. The runner yields one
+`BetaMessageStream` per request, and the example gives each its own `anthropic`
+reader. Passing the runner itself to one reader reads no tool input and
+doesn't fail; it reports only `NO_TOOL_EVENTS`, and the runner still calls the
+tools. The real runner ran against a mocked `fetch`: turn 1 previews the tool
+input, turn 2 has no tool call, and the tool runs once. Early exit, abort, and
+a mid-turn `error` event abort the request before the tool runs.
+`runToolsEagerly` was not tested.
+
+Hugging Face's `chatCompletionStream` works through `openAIChatCompletions`. From
+`@huggingface/inference` 4.13.33's source, read on 2026-11-30 without
+installing it, the SDK parses each SSE `data` line and yields it unchanged,
+stops at `[DONE]`, and throws on a chunk with an `error` field. Its types
+(`@huggingface/tasks` 0.22.32) declare each tool call delta's `id` as a string,
+but a provider's `id: null` reaches the reader as sent. Since #234, SGLang's
+`id: null` continuation chunks keep the call's first ID; Streamfold 0.1.21
+rejects them. A call whose chunks all carry `id: ""` still fails closed with
+`INTEGRATION_ERROR` at its first chunk; no provider is known to send that.
+Returning from the SDK's stream releases its reader without closing the
+response body, so pass `signal` in the request options and abort it on exit.
+No Hugging Face SDK, router, or provider was run.
 
 Mastra agents work through [`examples/mastra.mjs`](examples/mastra.mjs),
 checked on 2026-11-29 with `@mastra/core` 1.86.0 and `@mastra/ai-sdk` 1.12.1.
@@ -207,7 +253,7 @@ Run the checked-in SDK fixtures and type boundaries without credentials:
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
-node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs examples/mastra.test.mjs
+node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs examples/mastra.test.mjs examples/langgraph-remote.test.mjs examples/anthropic-tool-runner.test.mjs
 pnpm check
 pnpm pack:check
 ```

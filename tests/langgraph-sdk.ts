@@ -1,8 +1,9 @@
 import { HumanMessage } from "@langchain/core/messages";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
+import { Client } from "@langchain/langgraph-sdk";
 import { readStructured } from "streamfold";
 import { langchainStreamEvents } from "streamfold/langchain";
-import { langGraphMessages, readRunToolInputs, readToolInputs } from "../examples/langgraph.mjs";
+import { langGraphMessages, readRemoteToolInputs, readRunToolInputs, readToolInputs } from "../examples/langgraph.mjs";
 
 const graph = new StateGraph(MessagesAnnotation)
   .addNode("agent", () => ({ messages: [] }))
@@ -44,3 +45,22 @@ for await (const message of run.messages) {
 }
 // @ts-expect-error A v3 run is read through its `messages` handles, not `readToolInputs`.
 readToolInputs(run);
+
+const client = new Client({ apiUrl: "http://localhost:2024" });
+for await (const update of readRemoteToolInputs(
+  (signal) =>
+    client.runs.stream("thread", "agent", {
+      input: { messages: [{ role: "user", content: "Weather?" }] },
+      streamMode: "messages-tuple",
+      signal,
+    }),
+  { signal: controller.signal },
+)) {
+  const call: [string, string | undefined, string] = [update.messageId, update.node, update.id];
+  void call;
+}
+readRemoteToolInputs((signal) =>
+  client.runs.stream("thread", "agent", { streamMode: ["messages-tuple", "updates"], streamSubgraphs: true, signal }),
+);
+// @ts-expect-error Pass a function that starts the run, so the reader can abort it.
+readRemoteToolInputs(client.runs.stream("thread", "agent", { streamMode: "messages-tuple" }));

@@ -197,6 +197,70 @@ fragments, two calls in one model call, parallel nodes, snapshots,
 `invalid_tool_call`, an `error` event, a model that throws, a model that
 doesn't stream, abort, and early exit.
 
+## LangGraph server runs
+
+`client.runs.stream()` from `@langchain/langgraph-sdk` streams a run from a
+LangGraph server. With `streamMode: "messages-tuple"`, its `messages` parts hold
+the same `[message, metadata]` tuples as a local `streamMode: "messages"`
+stream, so the reader above keeps parallel nodes' tool calls apart here too.
+`readRemoteToolInputs` in [`langgraph.mjs`](./langgraph.mjs) passes those
+tuples to it. Pass a function that starts the run with the signal it gives you:
+
+```js
+import { Client } from "@langchain/langgraph-sdk";
+import { readRemoteToolInputs } from "./langgraph.mjs";
+
+const client = new Client({ apiUrl: "http://localhost:2024" });
+const controller = new AbortController();
+
+for await (const update of readRemoteToolInputs(
+  (signal) =>
+    client.runs.stream(threadId, assistantId, {
+      input: { messages: [{ role: "user", content: "Plan the trip." }] },
+      streamMode: "messages-tuple",
+      signal,
+    }),
+  { signal: controller.signal },
+)) {
+  console.log(update.node, update.id, update.partialValue);
+}
+```
+
+Updates carry the same `messageId` and `node` as `readToolInputs`, and
+arguments still complete when the stream ends. Two parts need handling that a
+local graph doesn't:
+
+- The SDK yields a failed run's `error` part like any other part. The reader
+  fails on it and discards pending arguments. If you pass only the `messages`
+  parts to `readToolInputs`, arguments that already parse complete at the end
+  of the stream even though the run failed.
+- Returning from the SDK's stream releases its reader but leaves the response
+  body open. Leaving the loop early, an abort, or a failed read aborts the
+  signal the reader gave your function, which closes the request. What the
+  server then does with the run is up to it; see `onDisconnect` in the SDK's
+  run options.
+
+With `streamSubgraphs: true`, subgraph parts are named `messages|<namespace>`
+and are read too. Other modes in a `streamMode` array are skipped. The
+deprecated `streamMode: "messages"` sends `messages/partial` parts without
+tuples, and the reader throws a `TypeError` that names `messages-tuple`.
+
+In `@langchain/langgraph-sdk` 1.17.0, the message manager behind `useStream`
+re-parses a message's accumulated tool call arguments at most once every
+50 ms rather than on every chunk (`TOOL_CALL_REFRESH_MS` in
+`dist/ui/messages.js`). `client.runs.stream` parses no arguments; this reader
+parses each fragment as it arrives. No timing comparison was made.
+
+Run `node --test examples/langgraph-remote.test.mjs` without credentials. The
+tests run the real `Client` from `@langchain/langgraph-sdk` 1.17.0 with a
+mocked `fetch` that answers with a fixed SSE body. Its tuples were recorded
+from a real LangGraph 1.7.5 graph whose parallel nodes each stream a call at
+index 0, with each message written as the SDK's `toMessageDict` writes it.
+They cover those calls, a shared `langchain()` reader that fails on them,
+subgraph parts, an `error` part, the deprecated `messages` mode, early exit,
+and abort. `pnpm typecheck` checks the example against the SDK's `runs.stream`
+types. No LangGraph server was run.
+
 ## Pi native events (unreleased)
 
 Use the candidate package from this checkout. Streamfold 0.1.21 lacks
@@ -643,6 +707,62 @@ aborting a pending read, and leaving early; each ends with no streams left in
 the pool. `pnpm typecheck` checks the
 example against the SDK's `ResponseStream` type. No live Bedrock request was
 made.
+
+## Anthropic tool runner
+
+`client.beta.messages.toolRunner({ ...params, stream: true })` from
+`@anthropic-ai/sdk` calls your tools until the model stops asking for them. It
+yields one `BetaMessageStream` per request, and each of those yields the
+Messages events that `streamfold/anthropic` reads.
+[`anthropic-tool-runner.mjs`](./anthropic-tool-runner.mjs) gives each turn its
+own reader:
+
+```js
+import Anthropic from "@anthropic-ai/sdk";
+import { betaTool } from "@anthropic-ai/sdk/helpers/beta/json-schema";
+import { readToolInputs } from "./anthropic-tool-runner.mjs";
+
+const client = new Anthropic();
+const controller = new AbortController();
+const weather = betaTool({
+  name: "weather",
+  description: "Return the forecast for a city.",
+  inputSchema: { type: "object", properties: { city: { type: "string" } }, required: ["city"] },
+  run: async ({ city }) => `Sunny in ${city}`,
+});
+const runner = client.beta.messages.toolRunner({
+  model: process.env.ANTHROPIC_MODEL,
+  max_tokens: 1024,
+  messages: [{ role: "user", content: "What's the weather in Paris?" }],
+  tools: [weather],
+  stream: true,
+}, { signal: controller.signal });
+
+for await (const update of readToolInputs(runner, { signal: controller.signal })) {
+  console.log(update.turn, update.type, update.id, update.partialValue);
+}
+```
+
+**Don't pass the runner itself to one reader.** `readStructured(runner, {
+integration: anthropic })` reads no tool input and doesn't fail: the runner's
+items are message streams, not events, so nothing matches. The only sign is a
+`NO_TOOL_EVENTS` diagnostic, and the runner still calls your tools.
+
+Updates add the 1-based `turn`; `update.id` is the `tool_use` ID. Without
+`runToolsEagerly`, the runner calls a turn's tools after that turn's reader has
+finished, then sends their results in the next request. A turn with no tool
+call yields nothing. Leaving the loop early, a failed read, or an abort during
+a read aborts the request in flight, and no tool from that turn runs. Pass the
+same signal to `toolRunner` so an abort also reaches a tool that is running.
+
+Run `node --test examples/anthropic-tool-runner.test.mjs` without credentials.
+The tests drive the real runner from `@anthropic-ai/sdk` 1.14.0 with a mocked
+`fetch` that answers each request with the next turn as SSE: turn 1 streams a
+`weather` call in fragments, and turn 2 answers in text. They check that the
+tool runs once and its result goes out in the second request, and cover the
+runner passed to one reader, early exit, abort, and a mid-turn `error` event.
+`runToolsEagerly` was not tested. `pnpm typecheck` checks the example against
+the runner's types. No live model request was made.
 
 ## Mastra agents
 
