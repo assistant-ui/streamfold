@@ -25,6 +25,10 @@ const providerError = frame({ type: "conversation.response.error", message: "Rat
 const undecoded = (raw) => ({ event: raw.type, data: { type: "UNKNOWN", raw, isUnknown: true } });
 
 const lifecycle = (updates) => updates.map(({ type, id }) => [type, id]);
+// CI also runs these tests on Node.js 20, which has no Array.fromAsync.
+const drain = async (iterator) => {
+  for await (const _ of iterator);
+};
 
 test("interleaved parallel calls stream by output index and complete at conversation.response.done", () => {
   const pool = createStructuredStreamPool({ snapshots: "immutable" });
@@ -96,7 +100,7 @@ test("invalid arguments throw INVALID_OPTIONS at creation and report every issue
 
 test("invalid limits fail the managed reader with INVALID_OPTIONS", async () => {
   await assert.rejects(
-    Array.fromAsync(readStructured([done], { integration: mistralConversations, limits: { maxBytes: 0 } })),
+    drain(readStructured([done], { integration: mistralConversations, limits: { maxBytes: 0 } })),
     { code: "INVALID_OPTIONS" },
   );
 });
@@ -127,7 +131,7 @@ test("pushAll and finish after the managed reader disposes the integration throw
     break;
   }
   assert.throws(() => stream.pushAll(delta(1, "call_b", "{}")), { code: "STREAM_DISPOSED", adapter: "mistral-conversations" });
-  await Array.fromAsync(readStructured([delta(0, "call_a", "{}"), done], { integration }));
+  await drain(readStructured([delta(0, "call_a", "{}"), done], { integration }));
   assert.throws(() => stream.finish(), { code: "STREAM_DISPOSED", adapter: "mistral-conversations" });
 });
 
