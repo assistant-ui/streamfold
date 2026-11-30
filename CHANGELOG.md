@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
+  `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
+  { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
+  `langchain()` reader per model call, so parallel nodes' calls stay apart. The
+  SDK yields a failed run's `error` part instead of throwing, and passing only
+  its `messages` parts on completes arguments for a failed run; the example
+  fails the read instead. It also fails on an `end` part whose status is
+  `error`, `timeout`, `rollback`, or `interrupted`, before an open call
+  completes, and names the status and run ID. An `end` with `data: null`
+  resolves. Returning from the SDK's stream leaves the response body open, so
+  the example aborts the request when the loop ends. Subgraph parts are read,
+  and the deprecated `messages` stream mode throws a `TypeError` that names
+  `messages-tuple`.
+- Add a tested example for Anthropic's `client.beta.messages.toolRunner({
+  stream: true })`. It gives each turn's message stream its own `anthropic`
+  reader and adds the `turn` to each update. Passing the runner itself to one
+  reader reads no tool input and doesn't fail; the only sign is a
+  `NO_TOOL_EVENTS` diagnostic.
+- Document Hugging Face `chatCompletionStream` compatibility with
+  `openAIChatCompletions`, from the SDK's source. No Hugging Face SDK or
+  server was run.
+
 - Add `mistralConversations` from `streamfold/mistral` for Mistral
   Conversations streams: `client.beta.conversations.startStream`,
   `appendStream`, and `restartStream`. `mistralChat` gave no updates for
