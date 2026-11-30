@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Add `mistralConversations` from `streamfold/mistral` for Mistral
+  Conversations streams: `client.beta.conversations.startStream`,
+  `appendStream`, and `restartStream`. `mistralChat` gave no updates for
+  these frames, only a `NO_TOOL_EVENTS` diagnostic. Function arguments now
+  stream as partial values, such as `{ city: "Pa" }`, keyed by `toolCallId`,
+  with parallel calls routed by output index. The stream has no per-call end
+  event, so calls complete at `conversation.response.done`; EOF before it
+  fails even when the JSON is complete. A `conversation.response.error`, and a
+  delta that can't be routed to one call, including one the SDK could not
+  decode, fail the read and discard pending calls. Invalid arguments throw
+  `INVALID_OPTIONS` at creation, and `pushAll` throws after `finish()` or
+  disposal.
 - Treat `type: null` on a Chat Completions tool call like an omitted type in
   `openAIChatCompletions`, so the call streams as a function. Previously a null
   type counted as a non-function tool: null on every chunk dropped the call

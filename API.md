@@ -442,7 +442,7 @@ composable integration value:
 | --- | --- |
 | `streamfold/assistant-ui` | `assistantUI` |
 | `streamfold/vercel-ai` | `vercelAI` |
-| `streamfold/mistral` | `mistralChat` (chat.stream, unreleased) |
+| `streamfold/mistral` | `mistralChat` (chat.stream, unreleased), `mistralConversations` (Conversations streams, unreleased) |
 | `streamfold/openai` | `openAI` (Responses), `openAIChatCompletions` (Chat Completions) |
 | `streamfold/openai-agents` (unreleased) | `openAIAgents` (Runner) |
 | `streamfold/openrouter` (unreleased) | `openRouter` (native streaming `chat.send`) |
@@ -792,8 +792,9 @@ Completions still rejects empty arguments, as described above.
 A closed JSON value can't grow, so a call whose argument text already forms
 complete JSON needs no closing event. When the source ends (`finish()`, or the
 end of a `readStructured` source), every adapter except Pi, Strands, Mistral chat,
-OpenRouter chat, LangChain stream events, and OpenAI Chat Completions (including
-its Runner path) finalizes each open call from the argument text it has received:
+Mistral conversations, OpenRouter chat, LangChain stream events, and OpenAI Chat
+Completions (including its Runner path) finalizes each open call from the
+argument text it has received:
 
 - Complete JSON, such as `{"city":"SF"}`, completes.
 - Incomplete JSON, such as `{"city":"S`, fails with `INCOMPLETE_JSON`.
@@ -804,7 +805,8 @@ its Runner path) finalizes each open call from the argument text it has received
   event, so EOF closes its calls.
 
 OpenAI Chat Completions requires a successful `finish_reason`. OpenRouter and
-Mistral chat require a successful `finishReason`. Pi requires `toolcall_end`,
+Mistral chat require a successful `finishReason`. Mistral conversations require
+`conversation.response.done`. Pi requires `toolcall_end`,
 LangChain stream events require `content-block-finish`, and Strands requires
 `modelContentBlockStopEvent`. For these adapters, EOF with an open call fails
 with `INTEGRATION_ERROR` even when the argument text is complete JSON. Every
@@ -833,6 +835,7 @@ finishes with the parsed argument text.
 | OpenAI Responses, remote MCP | `response.mcp_call_arguments.done`, `response.output_item.done` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | `defineAdapter` | `{ type: "end" }` | Completes | `INCOMPLETE_JSON` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | Mistral chat | `finishReason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
+| Mistral conversations | `conversation.response.done` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenAI Chat Completions | `finish_reason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 | OpenRouter chat | `finishReason` `tool_calls` or `stop` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `INTEGRATION_ERROR` | `EMPTY_INPUT` | `EMPTY_INPUT` |
 
@@ -917,6 +920,62 @@ deltas and seals the call's arguments. The adapter emits its final value on
 `finishReason: "tool_calls"` or `"stop"`. Other reasons and EOF with a pending
 call fail even when the buffered JSON is complete. See the
 [Mistral chat example](examples/README.md#mistral-chat).
+
+For Mistral Conversations, pass the stream from
+`await client.beta.conversations.startStream(...)`, `appendStream(...)`, or
+`restartStream(...)` to `readStructured` with `integration: mistralConversations`
+from the unreleased `streamfold/mistral` entry. Streamfold 0.1.21 does not
+export it, and `mistralChat` reads none of these frames.
+
+```ts
+import { readStructured } from "streamfold";
+import { mistralConversations } from "streamfold/mistral";
+
+const events = await client.beta.conversations.startStream({ inputs, model, tools });
+for await (const update of readStructured(events, { integration: mistralConversations })) {
+  renderToolInput(update.id, update.partialValue);
+}
+```
+
+With `@mistralai/mistralai` 3.4.0, every `function.call.delta` carries its
+call's `toolCallId`, its `outputIndex`, and one fragment of `arguments`. The
+first delta at an output index starts that call, and later deltas at that
+index append to it. Updates use `toolCallId` as their `id`, the ID a
+`function.result` entry answers.
+
+The stream has no per-call end event, and parallel calls interleave by output
+index, so neither closed JSON nor a delta at another index means a call is
+done. Every call completes at `conversation.response.done`, in the order the
+calls started. EOF before that event fails with `INTEGRATION_ERROR` (with the
+call's `id`), even when the argument text is complete JSON. Empty arguments
+fail with `EMPTY_INPUT`; they are not replaced with `{}`.
+
+These fail with `INTEGRATION_ERROR` and abort every pending call:
+
+- A `conversation.response.error`. Its `message` becomes the error message,
+  and the event, including its numeric `code`, is the error's `cause`.
+- A delta that can't be routed to exactly one call: a missing or empty
+  `toolCallId`, an `outputIndex` that isn't a nonnegative integer, non-string
+  `arguments`, a second call ID at an open output index, one call ID at two
+  output indexes, or a delta after `conversation.response.done`. Every delta
+  names its own call, so dropping one would lose argument text rather than
+  skip a stray event.
+- A `function.call.delta` the SDK could not decode. The SDK replaces an event
+  that fails its schema with `{ type: "UNKNOWN", raw, isUnknown: true }`. The
+  adapter reads `raw.type` only to recognize such a delta, a
+  `conversation.response.done`, or a `conversation.response.error`; it never
+  reads arguments from `raw`. The SDK also defaults an omitted `output_index`
+  to 0, so parallel calls without it fail as a changed call.
+
+Create one integration per response. `mistralConversations(pool, options)`
+throws `INVALID_OPTIONS` at creation, listing every problem, when `pool` isn't
+a `StructuredStreamPool` (for example, limits passed in its place) or when
+`options` or `onDiagnostic` has the wrong type. After `finish()`, `pushAll`
+throws `INTEGRATION_ERROR`. After `readStructured` disposes the integration,
+`pushAll` and `finish()` throw `STREAM_DISPOSED`. A second successful
+`finish()` returns the completion history, like other built-in adapters.
+Text, built-in tool executions, and agent handoffs produce no updates. See the
+[Mistral conversations example](examples/README.md#mistral-conversations).
 
 The [Mistral Responses example](examples/README.md#mistral-responses) translates
 `@mistralai/mistralai` frames into the existing OpenAI adapter's event shape.
