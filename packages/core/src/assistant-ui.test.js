@@ -177,9 +177,17 @@ test("explicit part-start paths reach the part the SDK appends, even when the pa
   // Each sequence is decoded once, then read by the SDK's message accumulator and by Streamfold.
   const read = async (events) => {
     const wire = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n";
-    const chunks = await Array.fromAsync(new Response(wire).body.pipeThrough(new AssistantTransportDecoder()));
-    const messages = await Array.fromAsync(ReadableStream.from(chunks).pipeThrough(new AssistantMessageAccumulator()));
-    const sdk = messages.at(-1).parts.map(({ toolCallId, state, argsText }) => [toolCallId, state, argsText]);
+    const chunks = [];
+    for await (const chunk of new Response(wire).body.pipeThrough(new AssistantTransportDecoder())) chunks.push(chunk);
+    const replay = new ReadableStream({
+      start(controller) {
+        for (const chunk of chunks) controller.enqueue(chunk);
+        controller.close();
+      },
+    });
+    let message;
+    for await (const snapshot of replay.pipeThrough(new AssistantMessageAccumulator())) message = snapshot;
+    const sdk = message.parts.map(({ toolCallId, state, argsText }) => [toolCallId, state, argsText]);
     const updates = [];
     const diagnostics = [];
     let error;
