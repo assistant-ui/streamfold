@@ -143,6 +143,44 @@ test("Chat Completions SDK accepts null ids and null arguments from compatible s
   ]);
 });
 
+for (const [label, firstType, nextType] of [
+  ["every chunk", null, null],
+  ["the first chunk only", null, undefined],
+  ["a continuation only", "function", null],
+]) {
+  test(`Chat Completions SDK treats type: null on ${label} like an omitted type`, async () => {
+    const withType = (tool, type) => (type === undefined ? tool : { ...tool, type });
+    const sse =
+      encode([
+        chunk([
+          withType(
+            { index: 0, id: "call_weather", function: { name: "weather", arguments: '{"city":"Pa' } },
+            firstType,
+          ),
+        ]),
+        chunk([withType({ index: 0, function: { arguments: 'ris"}' } }, nextType)], "tool_calls"),
+      ]) + "data: [DONE]\n\n";
+    const client = new OpenAI({
+      apiKey: "fixture",
+      fetch: async () =>
+        new Response(sse, { headers: { "Content-Type": "text/event-stream" } }),
+    });
+    const source = await client.chat.completions.create(request);
+    const updates = [];
+    for await (const update of readToolInputs(source)) updates.push(update);
+    assert.deepEqual(
+      updates.map(({ type, id }) => [type, id]),
+      [
+        ["start", "call_weather"],
+        ["update", "call_weather"],
+        ["update", "call_weather"],
+        ["complete", "call_weather"],
+      ],
+    );
+    assert.deepEqual(updates.at(-1).value, { city: "Paris" });
+  });
+}
+
 for (const mode of [
   "length",
   "content_filter",

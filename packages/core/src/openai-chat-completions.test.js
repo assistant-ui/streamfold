@@ -1,11 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createStructuredStreamPool, readStructured } from "./index.js";
+import { mistralChat } from "./mistral.js";
 import { openAIChatCompletions } from "./openai.js";
+import { openAIAgents } from "./openai-agents.js";
+import { openRouter } from "./openrouter.js";
 
 const chunk = (tools = [], reason = null, index = 0) => ({
   choices: [{ index, delta: { tool_calls: tools }, finish_reason: reason }],
 });
+const camelChunk = (tools = [], reason = null) => ({
+  choices: [{ index: 0, delta: { toolCalls: tools }, finishReason: reason }],
+});
+const sharedChatAdapters = [
+  ["openAIChatCompletions", openAIChatCompletions, chunk],
+  [
+    "openAIAgents",
+    openAIAgents,
+    (tools, reason) => ({
+      type: "raw_model_stream_event",
+      source: "openai-chat-completions",
+      data: { type: "model", event: chunk(tools, reason) },
+    }),
+  ],
+  ["openRouter", openRouter, camelChunk],
+  ["mistralChat", mistralChat, (tools, reason) => ({ data: camelChunk(tools, reason) })],
+];
 const start = (id, text = "", index = 0) => ({
   index,
   id,
@@ -264,6 +284,98 @@ test("Chat Completions still rejects changed, missing, and reused ids from compa
     assert.equal(pool.size, 0);
   }
 });
+
+for (const [name, integration, frame] of sharedChatAdapters) {
+  const read = async (frames) => {
+    const updates = [];
+    const diagnostics = [];
+    for await (const { type, id, partialValue, value } of readStructured(frames, {
+      integration,
+      limits: { snapshots: "immutable" },
+      onDiagnostic: ({ code }) => diagnostics.push(code),
+    }))
+      updates.push([type, id, type === "complete" ? value : partialValue]);
+    return { updates, diagnostics };
+  };
+  const withType = (tool, type) => (type === undefined ? tool : { ...tool, type });
+  const first = (type) =>
+    withType(
+      { index: 0, id: "call_weather", function: { name: "weather", arguments: '{"city":' } },
+      type,
+    );
+  const next = (type) => withType({ index: 0, function: { arguments: '"Paris"}' } }, type);
+
+  for (const [label, firstType, nextType] of [
+    ["every chunk", null, null],
+    ["the first chunk only", null, undefined],
+    ["a continuation only", "function", null],
+  ])
+    test(`${name} treats type: null on ${label} like an omitted type`, async () => {
+      assert.deepEqual(
+        await read([frame([first(firstType)]), frame([next(nextType)]), frame([], "tool_calls")]),
+        {
+          updates: [
+            ["start", "call_weather", undefined],
+            ["update", "call_weather", {}],
+            ["update", "call_weather", { city: "Paris" }],
+            ["complete", "call_weather", { city: "Paris" }],
+          ],
+          diagnostics: [],
+        },
+      );
+    });
+
+  test(`${name} still skips custom and other non-function tool types`, async () => {
+    assert.deepEqual(
+      await read([
+        frame([
+          first(null),
+          { index: 1, id: "call_custom", type: "custom", custom: { name: "shell", input: "ls" } },
+          {
+            index: 2,
+            id: "call_other",
+            type: "other",
+            function: { name: "weather", arguments: "{}" },
+          },
+        ]),
+        frame([next(null), { index: 1, type: "custom", custom: { input: " -la" } }]),
+        frame([{ index: 1, custom: { input: " /" } }], "tool_calls"),
+      ]),
+      {
+        updates: [
+          ["start", "call_weather", undefined],
+          ["update", "call_weather", {}],
+          ["update", "call_weather", { city: "Paris" }],
+          ["complete", "call_weather", { city: "Paris" }],
+        ],
+        diagnostics: [],
+      },
+    );
+    for (const later of [
+      { index: 0, type: "custom", custom: { input: '"Paris"}' } },
+      { index: 0, type: null, custom: { input: '"Paris"}' } },
+      { index: 0, type: "other", function: { arguments: '"Paris"}' } },
+    ]) {
+      let pool;
+      await assert.rejects(
+        async () => {
+          for await (const _ of readStructured([frame([first(null)]), frame([later])], {
+            integration: (ownedPool, options) => {
+              pool = ownedPool;
+              return integration(ownedPool, options);
+            },
+          }));
+        },
+        (error) => {
+          assert.equal(error.code, "INTEGRATION_ERROR");
+          assert.match(error.message, /tool type changed/);
+          return true;
+        },
+      );
+      assert.equal(pool.size, 0);
+    }
+  });
+}
 
 test("Chat Completions keeps strict JSON and pool limits", () => {
   for (const [limits, text, code] of [
