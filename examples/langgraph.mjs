@@ -165,8 +165,9 @@ export function readToolInputs(messages, { signal } = {}) {
  * `(signal) => client.runs.stream(threadId, assistantId, { input, streamMode: "messages-tuple", signal })`.
  * Its `messages` parts hold the same `[message, metadata]` tuples as a local
  * `graph.stream(input, { streamMode: "messages" })`, so each model call gets
- * its own reader. An `error` part fails the read. Leaving the loop early, an
- * abort, or a failed read aborts the request.
+ * its own reader. An `error` part, or an `end` part whose status isn't
+ * `success`, fails the read before open calls complete. Leaving the loop
+ * early, an abort, or a failed read aborts the request.
  *
  * @param {(signal: AbortSignal) => AsyncIterable<RemoteStreamPart>} startRun
  * @param {{ signal?: AbortSignal | undefined }} [options]
@@ -193,6 +194,16 @@ async function* messageTuples(parts) {
     else if (mode === "error") {
       const { error, message } = /** @type {{ error?: unknown, message?: unknown }} */ (data ?? {});
       throw new Error(`The LangGraph run failed: ${String(error)}: ${String(message)}`, { cause: data });
+    } else if (mode === "end" && data != null) {
+      // A human-in-the-loop interrupt ends with `success`; the SDK reads
+      // `interrupted` and `rollback` as a stopped run. An `end` without data,
+      // which some servers send on every run, can't say, so it resolves.
+      const { run_id: runId, status } = /** @type {{ run_id?: unknown, status?: unknown }} */ (data);
+      if (status !== "success") {
+        throw new Error(`The LangGraph run ${String(runId)} ended with status \`${String(status)}\`.`, {
+          cause: data,
+        });
+      }
     } else if (mode?.startsWith("messages/")) {
       throw new TypeError(
         `Received a \`${mode}\` part, which has no message tuples. Pass \`streamMode: "messages-tuple"\` to \`client.runs.stream\`.`,

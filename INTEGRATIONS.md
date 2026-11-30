@@ -121,9 +121,16 @@ yields `messages` parts holding the same `[message, metadata]` tuples as the
 local messages stream mode, so one `langchain()` reader per model call keeps
 parallel nodes' calls apart. From the SDK's source and tests:
 
-- It yields a failed run's `error` part instead of throwing. The example fails
-  the read on it; passing only `messages` parts on would complete arguments
-  for a failed run.
+- It yields a failed run's `error` part instead of throwing, and the final
+  `end` part carries the run's status. The example fails the read on an
+  `error` part and on an `end` status of `error`, `timeout`, `rollback`, or
+  `interrupted`; passing only `messages` parts on would complete arguments for
+  a failed run. A human-in-the-loop interrupt ends with `success`, and
+  `dist/ui/channels.js` and `dist/ui/orchestrator.js` read `interrupted` and
+  `rollback` as a stopped run.
+- An `end` part with `data: null` still resolves, since older servers may send
+  it on every run; a failed run still sends an `error` part. The SDK's own
+  lifecycle mapping in `channels.js` reads it as a failure.
 - Returning from its stream releases the reader but leaves the response body
   open, so the example aborts the request when the loop ends.
 - `useStream`'s message manager re-parses a message's accumulated tool call

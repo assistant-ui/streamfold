@@ -227,13 +227,25 @@ for await (const update of readRemoteToolInputs(
 ```
 
 Updates carry the same `messageId` and `node` as `readToolInputs`, and
-arguments still complete when the stream ends. Two parts need handling that a
-local graph doesn't:
+arguments still complete when the stream ends. A remote run needs handling
+that a local graph doesn't:
 
-- The SDK yields a failed run's `error` part like any other part. The reader
-  fails on it and discards pending arguments. If you pass only the `messages`
-  parts to `readToolInputs`, arguments that already parse complete at the end
-  of the stream even though the run failed.
+- The SDK yields a failed run's `error` part like any other part, and the
+  run's last part, `end`, carries its final status. The reader fails on an
+  `error` part, and on an `end` part whose status is `error`, `timeout`,
+  `rollback`, or `interrupted`, before any open call completes. The error
+  names the status and the run ID. If you pass only the `messages` parts to
+  `readToolInputs`, a call still open when the run fails completes anyway: as
+  `{}` if it has no arguments yet.
+- `interrupted` doesn't mean a human-in-the-loop interrupt. A run that pauses
+  at `interrupt()` ends with `success`. In SDK 1.17.0, `dist/ui/channels.js`
+  and `dist/ui/orchestrator.js` read `interrupted` and `rollback` alike, as a
+  run that was stopped.
+- An `end` part with `data: null` resolves, so it is a limit of this check.
+  Older servers may send it on every run, and failing on it would break runs
+  that succeeded. A run that fails still sends an `error` part, which fails the
+  read. The SDK's own lifecycle mapping in `channels.js` reads an `end`
+  without a status as a failure.
 - Returning from the SDK's stream releases its reader but leaves the response
   body open. Leaving the loop early, an abort, or a failed read aborts the
   signal the reader gave your function, which closes the request. What the
@@ -257,8 +269,8 @@ mocked `fetch` that answers with a fixed SSE body. Its tuples were recorded
 from a real LangGraph 1.7.5 graph whose parallel nodes each stream a call at
 index 0, with each message written as the SDK's `toMessageDict` writes it.
 They cover those calls, a shared `langchain()` reader that fails on them,
-subgraph parts, an `error` part, the deprecated `messages` mode, early exit,
-and abort. `pnpm typecheck` checks the example against the SDK's `runs.stream`
+subgraph parts, an `error` part, each `end` status and `data: null`, the
+deprecated `messages` mode, early exit, and abort. `pnpm typecheck` checks the example against the SDK's `runs.stream`
 types. No LangGraph server was run.
 
 ## Pi native events (unreleased)

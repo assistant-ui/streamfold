@@ -208,6 +208,50 @@ test("remote: an error part fails the read and completes nothing", async () => {
   ]);
 });
 
+const agent = metadata("agent", "5d0f7c1e-2b9a-5c44-9e61-0a7d3f2b8c19");
+const opened = ["messages", [first("run-01a22da5-8c2e-754a-97d9-e1f0c2a4b6d8", "call_1"), agent]];
+
+// A human-in-the-loop interrupt ends with `success`. In SDK 1.17.0's
+// `dist/ui/channels.js` and `dist/ui/orchestrator.js`, `interrupted` and
+// `rollback` both mean the run was stopped.
+for (const status of ["error", "timeout", "rollback", "interrupted"]) {
+  test(`remote: an end part with status ${status} fails the read before an open call completes`, async () => {
+    const end = { run_id: "run_trip", status };
+    const { client, requests } = serve([run, opened, ["end", end]]);
+    const updates = [];
+    await assert.rejects(
+      async () => {
+        for await (const update of readRemoteToolInputs((signal) => stream(client, signal)))
+          updates.push(update);
+      },
+      (error) => {
+        assert.equal(error.message, `The LangGraph run run_trip ended with status \`${status}\`.`);
+        assert.deepEqual(error.cause, end);
+        return true;
+      },
+    );
+    assert.deepEqual(summary(updates), [["start", "agent", "call_1", undefined]]);
+    assert.equal(requests[0].signal.aborted, true);
+  });
+}
+
+test("remote: an end part with status success or null data resolves", async () => {
+  for (const end of [{ run_id: "run_trip", status: "success" }, null]) {
+    const { client } = serve([run, opened, ["end", end]]);
+    const updates = await Array.fromAsync(
+      readRemoteToolInputs((signal) => stream(client, signal)),
+    );
+    assert.deepEqual(completions(updates), [["agent", "call_1", {}]]);
+  }
+
+  const { client } = serve([run, ...tuples, ["end", { run_id: "run_trip", status: "success" }]]);
+  const updates = await Array.fromAsync(readRemoteToolInputs((signal) => stream(client, signal)));
+  assert.deepEqual(completions(updates), [
+    ["paris", "call_paris", { city: "Paris" }],
+    ["tokyo", "call_tokyo", { city: "Tokyo" }],
+  ]);
+});
+
 test("remote: the deprecated messages stream mode fails closed and names messages-tuple", async () => {
   const { client } = serve([
     run,

@@ -8,10 +8,13 @@
   `langchain()` reader per model call, so parallel nodes' calls stay apart. The
   SDK yields a failed run's `error` part instead of throwing, and passing only
   its `messages` parts on completes arguments for a failed run; the example
-  fails the read instead. Returning from the SDK's stream leaves the response
-  body open, so the example aborts the request when the loop ends. Subgraph
-  parts are read, and the deprecated `messages` stream mode throws a
-  `TypeError` that names `messages-tuple`.
+  fails the read instead. It also fails on an `end` part whose status is
+  `error`, `timeout`, `rollback`, or `interrupted`, before an open call
+  completes, and names the status and run ID. An `end` with `data: null`
+  resolves. Returning from the SDK's stream leaves the response body open, so
+  the example aborts the request when the loop ends. Subgraph parts are read,
+  and the deprecated `messages` stream mode throws a `TypeError` that names
+  `messages-tuple`.
 - Add a tested example for Anthropic's `client.beta.messages.toolRunner({
   stream: true })`. It gives each turn's message stream its own `anthropic`
   reader and adds the `turn` to each update. Passing the runner itself to one
