@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Treat `type: null` on a Chat Completions tool call like an omitted type in
+  `openAIChatCompletions`, so the call streams as a function. Previously a null
+  type counted as a non-function tool: null on every chunk dropped the call
+  with only a `NO_TOOL_EVENTS` diagnostic, and null on the first chunk or a
+  later one failed with `INTEGRATION_ERROR` ("tool is missing its id" or "tool
+  type changed").
+  Custom tools and any other non-function type are still skipped.
+  `openAIAgents`, `openRouter`, and `mistralChat` share this handler.
 - Add `strands` from `streamfold/strands` for Strands Agents. Pass
   `agent.stream()` from `@strands-agents/sdk` directly, or a model's raw
   `stream()`. Tool input now streams as partial values, such as

@@ -568,7 +568,11 @@ arguments in that chunk. Empty arguments remain invalid JSON; they are not
 replaced with `{}`. `length`, `content_filter`, unknown finish reasons, provider
 errors, and EOF with active calls fail terminally and abort pending parsers.
 Previously emitted completions are not retracted. Text, usage, and non-function
-custom tools are ignored. Deprecated `function_call` deltas are rejected;
+custom tools are ignored. A tool call is a function when its `type` is
+`"function"`, omitted, or `null`; `null` is handled like an omitted type on the
+first chunk and on later ones. A `custom` field or any other `type` marks a
+custom tool, which is skipped. A later chunk that carries either for a started
+function fails the stream. Deprecated `function_call` deltas are rejected;
 request function tools with `tools` instead. Streamfold parses JSON but does not
 validate the tool schema or execute the call.
 
