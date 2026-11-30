@@ -468,8 +468,12 @@ can precede a message failure. Consume the message outcome before acting on
 its calls. Use the same abort signal for Pi and the managed reader.
 
 The assistant-ui adapter accepts both explicit part paths and root-path starts in
-the same stream. Each part start counts toward the index used to route later
-deltas, including text and reasoning parts.
+the same stream. As in assistant-stream's `AssistantMessageAccumulator`, each
+part start, including text and reasoning parts, takes the next index in arrival
+order whatever its own path says, and later deltas reach a part by that index.
+A start that reuses the path of an earlier part, open or closed, opens a new
+part. Deltas still sent to the reused path belong to the earlier part, never
+the new call.
 
 The assistant-ui integration rejects native `error` events, emits `STREAM_ERROR`,
 and aborts pending calls without finalizing their arguments. The stream's error
@@ -487,6 +491,10 @@ and `client.beta.messages.create({ ..., stream: true })` directly. Text, thinkin
 and other non-tool SDK events can remain in the stream and are ignored.
 It collects `tool_use`, `server_tool_use`, and beta `mcp_tool_use` arguments;
 MCP tool-result blocks remain execution outcomes and are ignored.
+A tool block's `content_block_start` at an index whose block has not reached
+`content_block_stop` fails with `INTEGRATION_ERROR` and aborts pending calls
+before the new call starts, so no fragment reaches the wrong call. A start at
+an index whose block already stopped begins a new call.
 Initial tool input is retained at block completion
 when no nonempty argument delta arrives, including complete nonempty
 objects. Initial input is subject to the same parser limits as streamed input.
@@ -932,7 +940,10 @@ of Streamfold.
 
 For Amazon Bedrock, pass the `stream` returned by `ConverseStreamCommand` to
 `readStructured` with `integration: bedrock`. The adapter correlates tool-use
-blocks by `contentBlockIndex` and exposes `toolUseId` as the call ID. Text,
+blocks by `contentBlockIndex` and exposes `toolUseId` as the call ID. A tool-use
+`contentBlockStart` at an index whose block has not reached `contentBlockStop`
+fails with `INTEGRATION_ERROR` and aborts pending calls before the new call
+starts; an index whose block already stopped can start a new call. Text,
 reasoning, and metadata events are ignored. Calls complete at their block stop
 or EOF. A tool block with no input delta, or only empty input, completes as
 `{}` at its block stop; at EOF without `contentBlockStop` it fails with

@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { AssistantTransportDecoder, UIMessageStreamDecoder, createAssistantStream } from "assistant-stream";
+import {
+  AssistantMessageAccumulator,
+  AssistantTransportDecoder,
+  UIMessageStreamDecoder,
+  createAssistantStream,
+} from "assistant-stream";
 import { createStructuredStreamPool, readStructured } from "./index.js";
 import { assistantUI } from "./assistant-ui.js";
 
@@ -161,6 +166,64 @@ test("explicit and root-path starts share the SDK part index sequence", async ()
     updates.filter(({ type }) => type === "complete").map(({ id, value }) => [id, value]),
     [["second", { city: "Tokyo" }], ["first", { city: "Paris" }]],
   );
+});
+
+test("explicit part-start paths reach the part the SDK appends, even when the path is reused", async () => {
+  const tool = (path, id) => ({ type: "part-start", path, part: { type: "tool-call", toolCallId: id, toolName: "weather" } });
+  const text = (path, textDelta) => ({ type: "text-delta", path, textDelta });
+  const finish = (path) => ({ type: "tool-call-args-text-finish", path });
+  const paris = '{"city":"Paris"}';
+  const tokyo = '{"city":"Tokyo"}';
+  // Each sequence is decoded once, then read by the SDK's message accumulator and by Streamfold.
+  const read = async (events) => {
+    const wire = events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join("") + "data: [DONE]\n\n";
+    const chunks = await Array.fromAsync(new Response(wire).body.pipeThrough(new AssistantTransportDecoder()));
+    const messages = await Array.fromAsync(ReadableStream.from(chunks).pipeThrough(new AssistantMessageAccumulator()));
+    const sdk = messages.at(-1).parts.map(({ toolCallId, state, argsText }) => [toolCallId, state, argsText]);
+    const updates = [];
+    const diagnostics = [];
+    let error;
+    try {
+      for await (const update of readStructured(chunks, {
+        integration: assistantUI,
+        onDiagnostic: ({ code }) => diagnostics.push(code),
+      })) updates.push(update);
+    } catch (caught) {
+      error = caught;
+    }
+    const completed = updates.filter(({ type }) => type === "complete").map(({ id, value }) => [id, value]);
+    return { sdk, completed, diagnostics, error };
+  };
+
+  // A second start at the open path [0] becomes part 1 in the SDK, so deltas at [1] reach it.
+  const reusedOpen = await read([
+    tool([0], "first"), tool([0], "second"),
+    text([0], paris), text([1], tokyo), finish([0]), finish([1]),
+  ]);
+  assert.deepEqual(reusedOpen.sdk, [["first", "call", paris], ["second", "call", tokyo]]);
+  assert.equal(reusedOpen.error, undefined);
+  assert.deepEqual(reusedOpen.completed, [["first", { city: "Paris" }], ["second", { city: "Tokyo" }]]);
+  assert.deepEqual(reusedOpen.diagnostics, []);
+
+  // The same holds after the part at [0] closed.
+  const reusedClosed = await read([
+    tool([0], "first"), text([0], paris), finish([0]),
+    tool([0], "second"), text([1], tokyo), finish([1]),
+  ]);
+  assert.deepEqual(reusedClosed.sdk, [["first", "call", paris], ["second", "call", tokyo]]);
+  assert.equal(reusedClosed.error, undefined);
+  assert.deepEqual(reusedClosed.completed, [["first", { city: "Paris" }], ["second", { city: "Tokyo" }]]);
+
+  // Deltas still addressed to [0] reach the first part in the SDK, never the second.
+  // Streamfold has already completed the first call, so the second fails for lack of input.
+  const staleDeltas = await read([
+    tool([0], "first"), text([0], paris), finish([0]),
+    tool([0], "second"), text([0], tokyo), finish([0]),
+  ]);
+  assert.deepEqual(staleDeltas.sdk, [["first", "call", paris + tokyo], ["second", "partial-call", ""]]);
+  assert.equal(staleDeltas.error?.code, "EMPTY_INPUT");
+  assert.deepEqual(staleDeltas.completed, [["first", { city: "Paris" }]]);
+  assert.deepEqual(staleDeltas.diagnostics, ["UNMATCHED_TOOL_EVENT", "STREAM_ERROR"]);
 });
 
 test("merged SDK streams route remapped indexes and empty tool arguments", async () => {
