@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Add a tested example for AI SDK `useChat` transports.
+  `examples/vercel-ai-chat-transport.mjs` sends a request through
+  `DefaultChatTransport.sendMessages()`, the call `useChat` makes, and reads
+  the UI message chunks it returns with `vercelAI`, so input such as
+  `{ city: "San Fran" }` appears before the JSON closes. Static tools, dynamic
+  tools, and `ToolLoopAgent` responses all read this way. Passing
+  `readUIMessageStream` output to `vercelAI` instead reads no tool input and
+  doesn't fail; it yields whole messages, and the only sign is a
+  `NO_TOOL_EVENTS` diagnostic. No adapter changed.
+- Add a tested Effect AI example. `examples/effect-ai.mjs` converts a
+  `LanguageModel.streamText()` stream from `effect/ai` with
+  `AgUi.fromStreamParts` and reads the AG-UI events with `agUI`. A failed
+  stream rejects the read with the original `AiError`, and leaving the loop
+  early or aborting interrupts the model stream. `effect` 4.1.7 is a new
+  exact dev dependency. No adapter changed.
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
