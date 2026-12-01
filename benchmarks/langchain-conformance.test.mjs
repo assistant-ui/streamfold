@@ -144,3 +144,97 @@ test("reports an incomplete call against its own ID when a new ID takes its inde
   );
   assert.equal(pool.size, 0);
 });
+
+// Chunks as `_makeMessageChunkFromAnthropicEvent` in @langchain/anthropic 1.6.5
+// and 1.6.7 builds them (dist/utils/message_outputs.js). Only a `tool_use` start
+// gets a tool call chunk with an ID; a `server_tool_use` start gets just a
+// content block at its index, and every `input_json_delta` becomes a tool call
+// chunk with that index and no ID. Checked offline against `ChatAnthropic`
+// with a stub client replaying Anthropic stream events.
+const anthropicChunk = (content, toolCallChunks = []) => new AIMessageChunk({
+  content,
+  additional_kwargs: {},
+  response_metadata: { model_provider: "anthropic" },
+  tool_call_chunks: toolCallChunks,
+});
+const toolUse = (index, id) => anthropicChunk(
+  [{ index, type: "tool_use", id, name: "weather", input: "" }],
+  [{ id, index, name: "weather", args: "" }],
+);
+const serverToolUse = (index) => anthropicChunk(
+  [{ index, type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: "" }],
+);
+const inputJson = (index, partialJson) => anthropicChunk(
+  [{ index, input: partialJson, type: "input_json_delta" }],
+  [{ index, args: partialJson }],
+);
+const serverCall = (index, parts) => [serverToolUse(index), ...parts.map((part) => inputJson(index, part))];
+const serverInputs = [['{"query":"weather"}'], ['{"query":', '"weather in Pa']];
+
+test("skips Anthropic server tool input, complete or cut off, in one model call", () => {
+  for (const parts of serverInputs) {
+    for (const [client, server] of [[0, 1], [1, 0]]) {
+      const clientCall = [toolUse(client, "toolu_1"), inputJson(client, '{"city":"Paris"}')];
+      const chunks = client < server
+        ? [...clientCall, ...serverCall(server, parts)]
+        : [...serverCall(server, parts), ...clientCall];
+      // LangChain doesn't run the server tool input either: it has no call ID.
+      const message = chunks.reduce((merged, chunk) => merged.concat(chunk));
+      assert.deepEqual(message.tool_calls.map(({ id, args }) => ({ id, value: args })), [
+        { id: "toolu_1", value: { city: "Paris" } },
+      ]);
+      assert.deepEqual(message.invalid_tool_calls.map(({ id }) => id), [undefined]);
+
+      const diagnostics = [];
+      const stream = langchain(undefined, { onDiagnostic: (event) => diagnostics.push(event.code) });
+      for (const chunk of chunks) stream.pushAll(chunk);
+      assert.deepEqual(stream.finish().map(({ id, value }) => ({ id, value })), [
+        { id: "toolu_1", value: { city: "Paris" } },
+      ]);
+      assert.deepEqual(diagnostics, []);
+    }
+  }
+});
+
+test("keeps Anthropic server tool input out of an earlier turn's call at its index", () => {
+  // The earlier call has arguments, or none, which completes as `{}`.
+  for (const [args, value] of [['{"city":"Paris"}', { city: "Paris" }], [undefined, {}]]) {
+    for (const parts of serverInputs) {
+      const turns = [
+        [toolUse(1, "toolu_1"), ...(args === undefined ? [] : [inputJson(1, args)])],
+        serverCall(1, parts),
+        [toolUse(1, "toolu_2"), inputJson(1, '{"city":"Tokyo"}')],
+      ];
+      const stream = langchain();
+      const updates = turns.flat().flatMap((chunk) => stream.pushAll(chunk));
+      // The server tool call takes the index, so the earlier call completes there.
+      assert.deepEqual(
+        updates.filter(({ type }) => type === "complete").map(({ id, value }) => ({ id, value })),
+        [{ id: "toolu_1", value }],
+      );
+      assert.deepEqual(stream.finish().map(({ id, value }) => ({ id, value })), [
+        { id: "toolu_1", value },
+        { id: "toolu_2", value: { city: "Tokyo" } },
+      ]);
+    }
+  }
+});
+
+test("still fails an Anthropic client call cut off beside a server tool call", () => {
+  const pool = createStructuredStreamPool();
+  const stream = langchain(pool);
+  for (const chunk of [
+    ...serverCall(0, ['{"query":"wea']),
+    toolUse(1, "toolu_1"),
+    inputJson(1, '{"city":"Pa'),
+  ]) stream.pushAll(chunk);
+  assert.throws(() => stream.finish(), { code: "INCOMPLETE_JSON", id: "toolu_1", adapter: "langchain" });
+  assert.equal(pool.size, 0);
+
+  // A server tool call that takes the index of an earlier turn's cut-off call
+  // closes that call, as a new ID at the index does.
+  const turns = langchain();
+  turns.pushAll(toolUse(1, "toolu_1"));
+  turns.pushAll(inputJson(1, '{"city":"Pa'));
+  assert.throws(() => turns.pushAll(serverToolUse(1)), { code: "INCOMPLETE_JSON", id: "toolu_1" });
+});
