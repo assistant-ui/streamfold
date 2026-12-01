@@ -129,6 +129,25 @@ test("one long string push sizes its input from UTF-8 and appends once", () => {
   assert.ok(grown < 28 * MiB, `Wasm memory grew by ${grown} bytes for a 4 MB string`);
 });
 
+test("unfinished streams keep none of a long string push's buffers", () => {
+  // A push of string text holds a UTF-8 copy, the UTF-16 text, and a UTF-16
+  // patch. Before these were released, each unfinished stream here kept about
+  // 6 MiB, so eight grew Wasm memory by about 54 MiB instead of 12 MiB.
+  const grown = measureGrowth(`
+    const text = "x".repeat(2_000_000);
+    const pool = createStructuredStreamPool();
+    for (let id = 0; id < 8; id++) {
+      pool.start(id, '{"a":"');
+      const update = pool.push(id, text);
+      assert.deepEqual(update.changes, [{ op: "append", path: ["a"], value: text }]);
+      assert.deepEqual(pool.push(id, "y").changes, [{ op: "append", path: ["a"], value: "y" }]);
+    }
+    assert.equal(pool.size, 8);
+    assert.deepEqual(pool.finish(7, '{"a":"' + text + 'y"}').value, { a: text + "y" });
+  `);
+  assert.ok(grown < 24 * MiB, `Wasm memory grew by ${grown} bytes for eight 2 MB strings`);
+});
+
 test("non-ASCII whole-document pushes keep their values and byte counts", () => {
   for (const snapshots of ["live", "immutable"]) {
     const value = {

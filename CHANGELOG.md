@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- Free a long string's buffers once its patch is read, so unfinished streams
+  no longer use up the Wasm memory that every stream in a process shares. A
+  push of string text kept its UTF-8 copy and UTF-16 text until the string
+  closed, and its UTF-16 patch until the next push. On Node 24, twelve pool
+  streams each fed `{"a":"`, nearly 16 MiB of text, and one more byte grew Wasm
+  memory to 657 MiB, about 48 MiB more per stream, so default limits could
+  reach the 4 GiB wasm32 ceiling before 256 streams. They now hold 97 MiB, the
+  peak of one push, which later pushes reuse. Oversized buffers are freed whole
+  rather than shrunk, because a shrunk buffer split the freed memory so the
+  next stream's buffers didn't fit.
+- **Behavior change:** a stream that runs out of Wasm memory throws
+  `WASM_OUT_OF_MEMORY`, a `RangeError` with `byteOffset`, and other streams
+  continue. Previously the failed allocation trapped the shared instance: that
+  stream and every other open stream threw `WASM_TRAP`, and the message asked
+  for the input to be reported. Creating a stream without room for its parser
+  throws the same code instead of an uncoded `Error`.
+- Fix pushes failing with an uncoded `RangeError` ("Start offset … is outside
+  the bounds of the buffer") once their input buffer was placed above 2 GiB of
+  Wasm memory.
+
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
