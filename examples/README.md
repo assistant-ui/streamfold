@@ -281,7 +281,7 @@ message stream. The example shares an abort signal with the provider and
 closes the request when you leave the loop early.
 
 ```js
-import { stream } from "@earendil-works/pi-ai";
+import { stream } from "@earendil-works/pi-ai/compat";
 import { readToolInputs } from "./pi.mjs";
 
 for await (const update of readToolInputs(signal => stream(model, context, { signal }))) {
@@ -493,6 +493,236 @@ Provider references: [Ollama OpenAI compatibility](https://docs.ollama.com/api/o
 [Groq OpenAI compatibility](https://console.groq.com/docs/openai), and
 [Groq local tool calling](https://console.groq.com/docs/tool-use/local-tool-calling).
 
+## Compatible SDKs and servers
+
+These SDKs and servers work through readers that already ship. The list, the
+current limits, and the source of each fixture are in
+[INTEGRATIONS.md](../INTEGRATIONS.md#compatible-sdks-and-servers). From this
+checkout, run `node --test examples/compatible-providers.test.mjs` for the
+offline fixtures. No provider is called.
+
+### Chat Completions SDKs and servers
+
+Groq, Together, and Cerebras SDK streams use the OpenAI method name; Writer's
+is `client.chat.chat`. Pass the chunks to the Chat Completions reader above:
+
+```js
+import Groq from "groq-sdk";
+import { readToolInputs } from "./openai-chat-completions.mjs";
+
+const client = new Groq();
+const controller = new AbortController();
+const chunks = await client.chat.completions.create(
+  { model, messages, tools, stream: true },
+  { signal: controller.signal },
+);
+
+for await (const update of readToolInputs(chunks, { signal: controller.signal })) {
+  console.log(update.id, update.partialValue);
+}
+```
+
+For vLLM, SGLang, llama.cpp `llama-server`, Ollama, LiteLLM, DeepSeek,
+Moonshot/Kimi, Qwen/DashScope, LM Studio, and Azure OpenAI, use the `openai`
+SDK with the server's `baseURL` and the same loop. SGLang, vLLM's `pythonic`
+parser, Qwen's `id: ""` chunks, Qwen-Omni's `arguments: null`, and LM Studio's
+`id: null` chunks need the release after 0.1.21.
+
+`@azure-rest/ai-inference` doesn't decode streams. Parse its SSE messages until
+`[DONE]` and pass the chunks on:
+
+```js
+import ModelClient from "@azure-rest/ai-inference";
+import { AzureKeyCredential } from "@azure/core-auth";
+import { createSseStream } from "@azure/core-sse";
+import { readToolInputs } from "./openai-chat-completions.mjs";
+
+async function* chatChunks(events) {
+  for await (const event of events) {
+    if (event.data === "[DONE]") return;
+    yield JSON.parse(event.data);
+  }
+}
+
+const client = ModelClient(endpoint, new AzureKeyCredential(key));
+const controller = new AbortController();
+const response = await client
+  .path("/chat/completions")
+  .post({ body: { messages, tools, stream: true }, abortSignal: controller.signal })
+  .asNodeStream();
+if (response.status !== "200") {
+  response.body?.destroy();
+  throw new Error(`Azure AI Inference returned ${response.status}.`);
+}
+
+const chunks = chatChunks(createSseStream(response.body));
+for await (const update of readToolInputs(chunks, { signal: controller.signal })) {
+  console.log(update.id, update.partialValue);
+}
+```
+
+### Anthropic on Bedrock and Vertex AI
+
+`@anthropic-ai/bedrock-sdk` and `@anthropic-ai/vertex-sdk` return the same
+Messages events as `@anthropic-ai/sdk`, so `anthropic` reads them directly:
+
+```js
+import { AnthropicBedrock } from "@anthropic-ai/bedrock-sdk";
+import { readStructured } from "streamfold";
+import { anthropic } from "streamfold/anthropic";
+
+const client = new AnthropicBedrock({ awsRegion: "us-east-1" });
+const controller = new AbortController();
+const events = await client.messages.create(
+  { model, max_tokens: 1024, messages, tools, stream: true },
+  { signal: controller.signal },
+);
+
+for await (const update of readStructured(events, { integration: anthropic, signal: controller.signal })) {
+  console.log(update.id, update.partialValue);
+}
+```
+
+For Vertex AI, create `new AnthropicVertex({ region, projectId })` from
+`@anthropic-ai/vertex-sdk` instead.
+
+### Anthropic fine-grained tool streaming
+
+With `eager_input_streaming: true`, invalid or cut-off tool input fails the
+read with `INVALID_JSON` or `INCOMPLETE_JSON`, and `error.id` names the call.
+The error doesn't carry the raw text Anthropic suggests sending back, so keep
+it as the events pass:
+
+```js
+async function* keepRawInputs(events, rawInputs) {
+  const idsByIndex = new Map();
+  for await (const event of events) {
+    if (event.type === "content_block_start" && event.content_block.type === "tool_use") {
+      idsByIndex.set(event.index, event.content_block.id);
+      rawInputs.set(event.content_block.id, "");
+    } else if (event.type === "content_block_delta" && event.delta.type === "input_json_delta") {
+      const id = idsByIndex.get(event.index);
+      rawInputs.set(id, rawInputs.get(id) + event.delta.partial_json);
+    }
+    yield event;
+  }
+}
+
+const rawInputs = new Map();
+try {
+  for await (const update of readStructured(keepRawInputs(events, rawInputs), { integration: anthropic })) {
+    console.log(update.id, update.partialValue);
+  }
+} catch (error) {
+  if (error.code !== "INVALID_JSON" && error.code !== "INCOMPLETE_JSON") throw error;
+  // Send this back in the next user message.
+  const toolResult = {
+    type: "tool_result",
+    tool_use_id: error.id,
+    is_error: true,
+    content: JSON.stringify({ INVALID_JSON: rawInputs.get(error.id) }),
+  };
+}
+```
+
+One bad call ends the read, so other calls in the same message don't complete.
+
+### Cloudflare Workers AI
+
+Raw `env.AI.run(model, { stream: true })` output isn't Chat Completions chunks.
+Use the AI SDK provider from `agents/models/ai-sdk` and read `fullStream` with
+the [AI SDK reader](./vercel-ai.mjs):
+
+```js
+import { createAI } from "agents/models/ai-sdk";
+import { streamText } from "ai";
+import { readToolInputs } from "./vercel-ai.mjs";
+
+const ai = createAI({ binding: env.AI });
+const controller = new AbortController();
+const result = streamText({ model: ai(modelId), prompt, tools, abortSignal: controller.signal });
+
+for await (const update of readToolInputs(result.fullStream, { signal: controller.signal })) {
+  console.log(update.id, update.partialValue);
+}
+```
+
+`createWorkersAI` from `workers-ai-provider` works the same way, but it is
+deprecated in 4.0.1 and rewrites each call id as
+`<id>::cf-wai-tool-call::<random>`.
+
+### Pydantic AI
+
+Pydantic AI's `VercelAIAdapter` streams AI SDK UI message chunks. Read them
+with the same reader, for example from the AI SDK's `DefaultChatTransport`:
+
+```js
+import { DefaultChatTransport } from "ai";
+import { readToolInputs } from "./vercel-ai.mjs";
+
+const transport = new DefaultChatTransport({ api: "/api/chat" });
+const controller = new AbortController();
+const chunks = await transport.sendMessages({
+  trigger: "submit-message",
+  chatId,
+  messageId: undefined,
+  messages,
+  abortSignal: controller.signal,
+});
+
+for await (const update of readToolInputs(chunks, { signal: controller.signal })) {
+  console.log(update.id, update.partialValue);
+}
+```
+
+### node-llama-cpp
+
+node-llama-cpp reports function-call arguments through a callback, so map its
+chunks with `defineAdapter` and push them into one session per prompt. Chunks
+carry no id, and calls run one at a time, so the call index is the id:
+
+```js
+import { defineAdapter } from "streamfold";
+
+const llamaFunctionParams = defineAdapter(({ chunk, first }) => {
+  const id = `call-${chunk.callIndex}`;
+  return [
+    ...(first ? [{ type: "start", id }] : []),
+    { type: "delta", id, text: chunk.paramsChunk },
+    ...(chunk.done ? [{ type: "end", id }] : []),
+  ];
+});
+
+const stream = llamaFunctionParams({ snapshots: "immutable" });
+const started = new Set();
+let failure;
+try {
+  await session.prompt("Weather in Paris?", {
+    functions,
+    onFunctionCallParamsChunk(chunk) {
+      if (failure) return;
+      try {
+        const first = !started.has(chunk.callIndex);
+        started.add(chunk.callIndex);
+        for (const update of stream.pushAll({ chunk, first })) {
+          console.log(update.id, update.partialValue);
+        }
+      } catch (error) {
+        // node-llama-cpp logs callback errors and keeps generating.
+        failure = error;
+      }
+    },
+  });
+  if (failure) throw failure;
+  stream.finish();
+} finally {
+  stream.dispose();
+}
+```
+
+A prompt that stops mid-call never sends `done: true`, so `finish()` fails with
+`INCOMPLETE_JSON`.
+
 ## Manual provider smoke checks
 
 [`live-smoke.mjs`](./live-smoke.mjs) checks one synthetic weather-tool response
@@ -696,6 +926,7 @@ It adds no Streamfold subpath.
 | --- | --- |
 | `ConverseStreamCommand` | `bedrock` from `streamfold/bedrock` |
 | `InvokeModelWithResponseStreamCommand` with a Claude model and an Anthropic Messages body | `readToolInputs` from this example |
+| `messages.create({ stream: true })` from `@anthropic-ai/bedrock-sdk` | `anthropic` from `streamfold/anthropic`, [directly](#anthropic-on-bedrock-and-vertex-ai) |
 
 Other models send their own InvokeModel payload formats; this example reads
 Claude's only. Copy it alongside your application with
