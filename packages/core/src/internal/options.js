@@ -21,10 +21,10 @@ export const describe = (value) => {
 export const isOptionsObject = (options) =>
   typeof options === "object" && options !== null && !Array.isArray(options);
 
-const invalidOptions = (issues) => {
+export const invalidOptions = (issues, details) => {
   const message = issues.map(({ message }) => message).join("; ");
   const ErrorClass = issues.every(({ range }) => range) ? RangeError : TypeError;
-  return streamError(new ErrorClass(message), "INVALID_OPTIONS");
+  return streamError(new ErrorClass(message), "INVALID_OPTIONS", details);
 };
 
 export const assertOptionsObject = (options, name = "Streamfold options") => {

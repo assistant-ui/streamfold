@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- **Behavior change:** Every built-in integration factory checks its arguments
+  when called and throws one `INVALID_OPTIONS` `TypeError` that lists every
+  problem and sets `adapter`. Options or limits passed where the pool goes,
+  such as `anthropic({ maxBytes: 1024 })` or
+  `openAIChatCompletions({ onDiagnostic })`, used to be accepted and then fail
+  on the first tool event or at `finish()` with an uncoded `TypeError`,
+  `pool.activeIds is not iterable`. The error now names the argument and shows
+  the call:
+  `anthropic(createStructuredStreamPool(limits), { onDiagnostic })`. An
+  `options` that isn't an object or `undefined`, and an `onDiagnostic` that
+  isn't a function or `undefined`, used to be ignored and now throw too,
+  including an `onDiagnostic` passed to `readStructured` beside `integration`.
+  Pools are still recognized by their methods, so one from another copy of
+  Streamfold works, and other option keys are still ignored.
+  `mistralConversations` already checked its arguments; it now shares this
+  check, and its message adds the corrected call.
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
