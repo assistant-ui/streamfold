@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **Behavior change:** `readStructured` checks its arguments before it creates
+  a session and rejects the first `next()` with one `INVALID_OPTIONS` error that
+  names every problem. Previously `signal: null` rejected with an uncoded
+  `TypeError` and then crashed the process with an unhandled rejection from
+  inside the reader. A `signal` that isn't an `AbortSignal`, such as `{}` or
+  `{ aborted: false }`, a source that can't be iterated, such as `42`, `{}`, or
+  `null`, and missing options all failed with uncoded `TypeError`s, and adapters
+  and most integrations ignored an `onDiagnostic` that isn't a function. Omit
+  `signal` and `onDiagnostic` or pass `undefined` instead of `null`. Missing or
+  non-object options used to throw at the call and now reject from `next()`,
+  like other invalid options.
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one

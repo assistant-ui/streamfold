@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import test from "node:test";
 import {
   createStructuredStream,
@@ -155,4 +156,180 @@ test("unknown option keys are still ignored", () => {
   const scanner = new IncrementalJsonScanner({ maxActiveStreams: "x", maxbytes: 2 });
   assert.equal(scanner.push("[1]").complete, true);
   scanner.dispose();
+});
+
+const untouchedSource = () => ({
+  [Symbol.asyncIterator]() {
+    assert.fail("source acquired");
+  },
+});
+const uncreatedSession = () => assert.fail("session created");
+const received = (text) => new RegExp(`\\(received ${text}\\)`);
+
+test("readStructured rejects a null or non-AbortSignal signal before reading", async () => {
+  const shape = /`signal` must be an AbortSignal, such as an AbortController's `controller\.signal`, or undefined/;
+  const controller = new AbortController();
+  for (const [signal, description] of [
+    [null, "null"],
+    [{}, "an object"],
+    [{ aborted: false }, "an object"],
+    [{ aborted: false, throwIfAborted() {} }, "an object"],
+    [controller, "an object"],
+    ["signal", '"signal"'],
+    [() => {}, "a function"],
+  ]) {
+    const expected = invalid(TypeError, shape, received(description));
+    await assert.rejects(
+      drain(readStructured(untouchedSource(), { adapter: uncreatedSession, signal })),
+      expected,
+    );
+    await assert.rejects(
+      drain(readStructured(untouchedSource(), { integration: uncreatedSession, signal })),
+      expected,
+    );
+  }
+  assert.equal(controller.signal.aborted, false);
+});
+
+test("readStructured rejects a source that cannot be iterated", async () => {
+  const shape =
+    /`events` must be an async iterable, an iterable, or a ReadableStream of decoded events, such as an SDK stream or an array/;
+  // Primitives are rejected before a session exists or any property is read.
+  for (const [events, description] of [
+    [null, "null"],
+    [undefined, "undefined"],
+    [42, "42"],
+    [true, "true"],
+    [1n, "1n"],
+  ]) {
+    await assert.rejects(
+      drain(readStructured(events, { adapter: uncreatedSession })),
+      invalid(TypeError, shape, received(description)),
+    );
+  }
+  // Objects are inspected once, when the source is acquired, so the session is disposed.
+  for (const events of [
+    {},
+    { [Symbol.asyncIterator]: null, [Symbol.iterator]: undefined },
+    { [Symbol.asyncIterator]: 1, *[Symbol.iterator]() {} },
+    { [Symbol.iterator]: 1 },
+    { getReader: 1 },
+  ]) {
+    let disposed = 0;
+    const session = () => ({
+      dispose() {
+        disposed++;
+      },
+    });
+    await assert.rejects(
+      drain(readStructured(events, { adapter: session })),
+      invalid(TypeError, shape, received("an object")),
+    );
+    assert.equal(disposed, 1);
+  }
+  // Strings stay valid sources, as in native for await.
+  const characters = [];
+  const updates = readStructured("ab", {
+    adapter: defineAdapter((event) => {
+      characters.push(event);
+      return [];
+    }),
+  });
+  await drain(updates);
+  assert.deepEqual(characters, ["a", "b"]);
+});
+
+test("readStructured rejects a non-function onDiagnostic", async () => {
+  const shape = /`onDiagnostic` must be a function or undefined/;
+  for (const [onDiagnostic, description] of [
+    [null, "null"],
+    [5, "5"],
+    ["log", '"log"'],
+    [{}, "an object"],
+  ]) {
+    const expected = invalid(TypeError, shape, received(description));
+    await assert.rejects(drain(readStructured([], { adapter, onDiagnostic })), expected);
+    await assert.rejects(drain(readStructured([], { integration: langchain, onDiagnostic })), expected);
+  }
+});
+
+test("readStructured rejects missing or non-object options on the first read", async () => {
+  for (const [options, description] of [
+    [undefined, "undefined"],
+    [null, "null"],
+    [5, "5"],
+    [[], "an array"],
+    ["adapter", '"adapter"'],
+  ]) {
+    // Like other invalid options, the error arrives from next(), not the call.
+    const updates = readStructured([], options);
+    await assert.rejects(
+      updates.next(),
+      invalid(
+        TypeError,
+        /`readStructured` options must be an object with an `adapter` or `integration` factory/,
+        received(description),
+      ),
+    );
+  }
+});
+
+test("readStructured reports every invalid argument in one error", async () => {
+  await assert.rejects(
+    drain(
+      readStructured(42, {
+        limits: { maxBytes: 0, snapshots: "bad" },
+        onDiagnostic: 5,
+        signal: null,
+      }),
+    ),
+    invalid(
+      TypeError,
+      /^`events` [^;]*\(received 42\)/,
+      /; Choose exactly one adapter or integration factory/,
+      /; maxBytes [^;]*\(received 0\)/,
+      /; snapshots [^;]*\(received "bad"\)/,
+      /; `onDiagnostic` [^;]*\(received 5\)/,
+      /; `signal` [^;]*\(received null\)/,
+    ),
+  );
+  // A pre-aborted signal does not hide invalid limits.
+  await assert.rejects(
+    drain(
+      readStructured([], {
+        adapter: uncreatedSession,
+        limits: { maxDepth: 0 },
+        signal: AbortSignal.abort(new Error("cancelled")),
+      }),
+    ),
+    invalid(RangeError, /maxDepth [^;]*\(received 0\)/),
+  );
+});
+
+test("an invalid signal rejects the read instead of crashing the process", () => {
+  const source = `
+    import { defineAdapter, readStructured } from ${JSON.stringify(new URL("./index.js", import.meta.url).href)};
+    const adapter = defineAdapter((event) => event);
+    const events = [[{ type: "start", id: "a" }], [{ type: "delta", id: "a", text: "{}" }]];
+    const codes = [];
+    for (const signal of [null, {}, { aborted: false }]) {
+      try {
+        for await (const _ of readStructured(events, { adapter, signal }));
+        codes.push("resolved");
+      } catch (error) {
+        codes.push(error.code ?? error.name);
+      }
+    }
+    // Let any unhandled rejection surface before reporting success.
+    await new Promise((resolve) => setImmediate(resolve));
+    console.log(JSON.stringify(codes));
+  `;
+  const result = spawnSync(
+    process.execPath,
+    ["--unhandled-rejections=strict", "--input-type=module", "--eval", source],
+    { encoding: "utf8" },
+  );
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), Array(3).fill("INVALID_OPTIONS"));
 });

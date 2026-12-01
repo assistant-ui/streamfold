@@ -57,7 +57,9 @@ value of the wrong type such as `"1024"`, `true`, `null`, or `{}`, and a
 `TypeError` otherwise. Options must be an object or `undefined`; `null` and
 other values fail the same way. Scanners check `maxBytes`, `maxDepth`, and
 `snapshots`; pools and adapters also check `maxActiveStreams`. Other keys are
-ignored, because adapter options also carry `onDiagnostic`.
+ignored, because adapter options also carry `onDiagnostic`. `readStructured`
+reports `limits` problems in the same error as its other argument problems; see
+[Managed consumption](#managed-consumption).
 
 ## `IncrementalJsonScanner`
 
@@ -356,6 +358,23 @@ The source can be a synchronous iterable, an async iterable from an SDK, or a
 `ReadableStream` of **decoded events**, consumed through `getReader()` even when
 native async iteration is unavailable. Streamfold does not decode
 HTTP bytes or SSE frames and does not start network requests.
+
+`readStructured` checks its arguments before it creates a session or reads the
+source. The first `next()` rejects with one `INVALID_OPTIONS` error that names
+every problem: options that aren't an object, anything but exactly one
+`adapter` or `integration` factory, invalid [`limits`](#options), an
+`onDiagnostic` that isn't a function, a `signal` that isn't an `AbortSignal`,
+and `events` that is `null`, `undefined`, or a primitive other than a string.
+Explicit `null` is invalid for `signal` and `onDiagnostic`; omit them or pass
+`undefined`. A signal is checked by the members the reader uses (`aborted`,
+`throwIfAborted`, `addEventListener`, `removeEventListener`), so signals from
+another realm work. The error is a `RangeError` only when every problem is a
+numeric limit, and a `TypeError` otherwise.
+
+An object source with no callable `getReader`, `Symbol.asyncIterator`, or
+`Symbol.iterator` fails with the same code when the read acquires it, after the
+pre-abort check below, so each method is still looked up once. The session
+created for that read is disposed.
 
 For iterables, `readStructured` invokes the selected iterator factory with the
 source as `this` and no arguments. As in native `for await`, the factory must
