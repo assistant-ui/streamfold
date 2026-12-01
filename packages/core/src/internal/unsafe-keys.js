@@ -1,3 +1,15 @@
+import { streamError } from "./errors.js";
+
+// The message names the rule, never the offending path or value, because both
+// come from the tool's argument text.
+export const unsafeKeyError = () =>
+  streamError(
+    new SyntaxError(
+      "Tool input has an unsafe key: a `__proto__` key, or `prototype` inside `constructor`, can pollute object prototypes when a partial value is copied or merged by assignment, so parsing stopped. Treat this tool call as failed, and rename any tool schema property with one of these names.",
+    ),
+    "UNSAFE_KEY",
+  );
+
 const isUnsafeKey = (key, parentKey) =>
   key === "__proto__" || (key === "prototype" && parentKey === "constructor");
 
