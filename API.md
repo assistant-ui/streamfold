@@ -881,6 +881,20 @@ immediately; with no argument text it completes as `{}`, as `ai` does for
 empty tool input.
 `tool-call` and UI `tool-input-available` events also work without preceding
 deltas. Repeated completion events do not emit duplicate results.
+
+A `tool-input-start` with `inputEncoding: "text"` starts a call whose deltas
+are raw text, not JSON. `ai` 7.0.142 and later set it for OpenAI custom
+(free-form) tools. The reader skips that call and emits a `SKIPPED_TOOL_CALL`
+diagnostic with its `id`. Its deltas, `tool-input-end`, and final `tool-call`
+or `tool-input-available` produce no updates, and its UI `tool-input-error` or
+`tool-call` marked `invalid: true` doesn't fail the reader. A skipped call that
+never closes doesn't fail a `finish-step`, `finish`, or EOF. Other calls in the
+same stream keep streaming and completing. Read a skipped call's text from the
+SDK's own events or from the UI tool part's `rawInput`. A text start for a call
+that is still open fails with `DUPLICATE_STREAM`, like any repeated start. The
+encoding is only on `tool-input-start`, so a `tool-call` or
+`tool-input-available` with no start completes from its final input, which for
+a text tool is a JSON string.
 SDK `error` events, UI `tool-input-error` events, and `tool-call` events marked
 `invalid: true` terminate the reader, emit `STREAM_ERROR`, and abort all active
 calls. Original `Error` objects are preserved; UI error text becomes an error
@@ -1181,6 +1195,9 @@ attempt compiles again. Parse in Node.js instead of an edge isolate, or add
   no calls matched. Text-only responses are valid; this is a debugging hint.
 - `UNMATCHED_TOOL_EVENT`: a recognizable tool event lacks a matching ID/index
   or start. Unrelated text events are ignored.
+- `SKIPPED_TOOL_CALL`: a recognized call has input the reader doesn't parse,
+  such as a Vercel AI tool input with `inputEncoding: "text"`. It is emitted
+  once per call, with the call's `id`; the call produces no updates.
 - `STREAM_ERROR`: a terminal failure, with the original `error`.
 
 Diagnostics do not attach event payloads or argument text. They do contain
