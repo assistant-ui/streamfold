@@ -209,6 +209,8 @@ test("Gemini successful completions, tool handoffs, and legacy completion events
   for (const event of [
     { event_type: "interaction.completed", interaction: { id: "done", status: "completed" } },
     { event_type: "interaction.completed", interaction: { id: "handoff", status: "requires_action" } },
+    { event_type: "interaction.completed", interaction: { id: "idle", status: "idle" } },
+    { event_type: "interaction.completed", interaction: { id: "legacy", status: null } },
     { event_type: "interaction.completed" },
     { event_type: "interaction.complete" },
   ]) {
@@ -281,4 +283,210 @@ test("Gemini rejects a step.start at an index whose function call has not comple
     assert.throws(() => stream.finish(), (error) => error === failure);
     assert.deepEqual(diagnostics.map(({ code }) => code), ["STREAM_ERROR"]);
   }
+});
+
+const created = (id) => ({ event_type: "interaction.created", interaction: { id, status: "in_progress" } });
+const completed = (id, status, extra = {}) => ({
+  event_type: "interaction.completed", interaction: { id, status, ...extra },
+});
+
+test("Gemini keeps a function call open across a continuation hop and resumes it by id", () => {
+  for (const status of ["requires_continuation", "in_progress"]) {
+    for (const createdEvents of [true, false]) {
+      for (const snapshots of ["live", "immutable"]) {
+        const pool = createStructuredStreamPool({ snapshots });
+        const diagnostics = [];
+        const stream = gemini(pool, { onDiagnostic: (event) => diagnostics.push(event) });
+        if (createdEvents) stream.pushAll(created("hop-1"));
+        stream.pushAll(start(0, "write"));
+        stream.pushAll(delta(0, '{"path":"a.txt","body":"first half '));
+        assert.deepEqual(stream.pushAll(completed("hop-1", status, { continuation_token: "token-1" })), []);
+        assert.equal(pool.size, 1);
+        if (createdEvents) assert.deepEqual(stream.pushAll(created("hop-2")), []);
+        assert.deepEqual(stream.pushAll(start(0, "write")), []);
+        assert.deepEqual(stream.pushAll(delta(0, 'second half"}')).map(({ type, partialValue }) => ({ type, partialValue })), [
+          { type: "update", partialValue: { path: "a.txt", body: "first half second half" } },
+        ]);
+        stream.pushAll({ event_type: "step.stop", index: 0 });
+        assert.deepEqual(stream.pushAll(completed("hop-2", "requires_action")).map(({ type, id, value }) => ({ type, id, value })), [
+          { type: "complete", id: "write", value: { path: "a.txt", body: "first half second half" } },
+        ]);
+        assert.equal(pool.size, 0);
+        assert.equal(stream.finish().length, 1);
+        assert.deepEqual(diagnostics, []);
+      }
+    }
+  }
+});
+
+test("Gemini routes step indices within one hop, so restarted indices can't mix calls", () => {
+  const pool = createStructuredStreamPool();
+  const stream = gemini(pool);
+  stream.pushAll(created("hop-1"));
+  stream.pushAll(start(0, "read"));
+  stream.pushAll(delta(0, '{"path":"a.txt"}'));
+  stream.pushAll({ event_type: "step.stop", index: 0 });
+  stream.pushAll(start(1, "write"));
+  stream.pushAll(delta(1, '{"path":"b.txt","body":"x'));
+  stream.pushAll(completed("hop-1", "requires_continuation", { continuation_token: "token-1" }));
+  stream.pushAll(created("hop-2"));
+  // Index 0 now belongs to a new call, and the cut-off call resumes at index 1.
+  assert.deepEqual(stream.pushAll(start(0, "list")).map(({ type, id }) => ({ type, id })), [
+    { type: "start", id: "list" },
+  ]);
+  stream.pushAll(delta(0, '{"dir":"."}'));
+  stream.pushAll({ event_type: "step.stop", index: 0 });
+  stream.pushAll(start(1, "write"));
+  stream.pushAll(delta(1, 'y"}'));
+  stream.pushAll({ event_type: "step.stop", index: 1 });
+  assert.deepEqual(stream.pushAll(completed("hop-2", "requires_action")).map(({ id, value }) => ({ id, value })), [
+    { id: "read", value: { path: "a.txt" } },
+    { id: "write", value: { path: "b.txt", body: "xy" } },
+    { id: "list", value: { dir: "." } },
+  ]);
+  assert.equal(pool.size, 0);
+});
+
+test("Gemini doesn't route a later hop's deltas by an index from an earlier hop", () => {
+  const pool = createStructuredStreamPool();
+  const diagnostics = [];
+  const stream = gemini(pool, { onDiagnostic: (event) => diagnostics.push(event) });
+  stream.pushAll(created("hop-1"));
+  stream.pushAll(start(0, "write"));
+  stream.pushAll(delta(0, '{"body":"'));
+  stream.pushAll(completed("hop-1", "requires_continuation", { continuation_token: "token-1" }));
+  stream.pushAll(created("hop-2"));
+  assert.deepEqual(stream.pushAll(delta(0, 'tail"}')), []);
+  assert.deepEqual(stream.pushAll({ event_type: "step.stop", index: 0 }), []);
+  assert.deepEqual(diagnostics.map(({ code }) => code), ["UNMATCHED_TOOL_EVENT"]);
+  assert.throws(() => stream.pushAll(completed("hop-2", "requires_action")), (error) => {
+    assert.equal(error.code, "INTEGRATION_ERROR");
+    assert.equal(error.id, "write");
+    assert.equal(error.adapter, "gemini");
+    assert.match(error.message, /function call write was cut off when its hop ended/);
+    return true;
+  });
+  assert.equal(pool.size, 0);
+});
+
+test("Gemini fails closed on cut-off calls that no later hop resumes", () => {
+  for (const [name, events, eventType] of [
+    ["a new id at the same index", [start(0, "rewrite"), delta(0, '{"body":"all"}'), { event_type: "step.stop", index: 0 }, completed("hop-2", "completed")], "interaction.completed"],
+    ["no step.start before completion", [completed("hop-2", "requires_action")], "interaction.completed"],
+    ["EOF without a completion", [], undefined],
+  ]) {
+    for (const initial of [{}, undefined]) {
+      const pool = createStructuredStreamPool();
+      const stream = gemini(pool);
+      stream.pushAll(created("hop-1"));
+      stream.pushAll(start(0, "write", initial));
+      stream.pushAll(delta(0, '{"body":"part'));
+      // A reconnect starts a new hop without an intermediate completion.
+      stream.pushAll(created("hop-2"));
+      assert.throws(() => {
+        for (const event of events) stream.pushAll(event);
+        stream.finish();
+      }, (error) => {
+        assert.equal(error.code, "INTEGRATION_ERROR", name);
+        assert.equal(error.id, "write");
+        assert.equal(error.eventType, eventType);
+        assert.match(error.message, /no later hop resumed it with a step\.start for the same id/);
+        return true;
+      });
+      assert.equal(pool.size, 0);
+    }
+  }
+});
+
+test("Gemini rejects a resumed step.start that carries argument text", () => {
+  for (const args of ['{"body":"part', { body: "part" }, "{}"]) {
+    const pool = createStructuredStreamPool();
+    const stream = gemini(pool);
+    stream.pushAll(start(0, "write"));
+    stream.pushAll(delta(0, '{"body":"part'));
+    stream.pushAll(completed("hop-1", "requires_continuation", { continuation_token: "token-1" }));
+    assert.throws(() => stream.pushAll(start(0, "write", args)), (error) => {
+      assert.equal(error.code, "INTEGRATION_ERROR");
+      assert.equal(error.id, "write");
+      assert.equal(error.eventType, "step.start");
+      assert.match(error.message, /resumed function call write with initial arguments/);
+      return true;
+    });
+    assert.equal(pool.size, 0);
+  }
+  for (const args of [{}, undefined, null, ""]) {
+    const stream = gemini();
+    stream.pushAll(start(0, "write"));
+    stream.pushAll(delta(0, '{"body":"part'));
+    stream.pushAll(completed("hop-1", "requires_continuation", { continuation_token: "token-1" }));
+    stream.pushAll({ event_type: "step.start", index: 0, step: { type: "function_call", id: "write", name: "write", arguments: args } });
+    stream.pushAll(delta(0, '"}'));
+    assert.deepEqual(stream.pushAll(completed("hop-2", "requires_action")).map(({ value }) => value), [{ body: "part" }]);
+  }
+});
+
+test("Gemini rejects a second step.start for a call that stopped before its hop ended", () => {
+  const pool = createStructuredStreamPool();
+  const stream = gemini(pool);
+  stream.pushAll(start(0, "write"));
+  stream.pushAll(delta(0, '{"body":"done"}'));
+  stream.pushAll({ event_type: "step.stop", index: 0 });
+  stream.pushAll(completed("hop-1", "requires_continuation", { continuation_token: "token-1" }));
+  assert.throws(() => stream.pushAll(start(0, "write")), { code: "DUPLICATE_STREAM", id: "write" });
+  assert.equal(pool.size, 0);
+});
+
+test("Gemini fails at EOF when the last hop ended with a continuation status", () => {
+  for (const status of ["requires_continuation", "in_progress"]) {
+    for (const pending of [false, true]) {
+      const pool = createStructuredStreamPool();
+      const stream = gemini(pool);
+      if (pending) {
+        stream.pushAll(start(0, "write"));
+        stream.pushAll(delta(0, '{"body":"done"}'));
+        stream.pushAll({ event_type: "step.stop", index: 0 });
+      }
+      const interaction = { id: "hop-1", status, continuation_token: "token-1" };
+      stream.pushAll({ event_type: "interaction.completed", interaction });
+      assert.throws(() => stream.finish(), (error) => {
+        assert.equal(error.code, "INTEGRATION_ERROR");
+        assert.equal(error.adapter, "gemini");
+        assert.equal(error.cause, interaction);
+        assert.equal(error.cause.continuation_token, "token-1");
+        assert.equal(
+          error.message,
+          `Gemini stream ended after a hop with status ${status}, before the interaction finished; keep the SDK's \`automatic_continuation\` enabled, or pass every hop's events to the same integration.`,
+        );
+        return true;
+      });
+      assert.equal(pool.size, 0);
+    }
+  }
+});
+
+test("Gemini fails closed on interaction.completed statuses it can't classify", () => {
+  for (const status of ["queued", "paused", 3]) {
+    for (const eventType of ["interaction.completed", "interaction.complete"]) {
+      const pool = createStructuredStreamPool();
+      const stream = gemini(pool);
+      stream.pushAll(start(0, "weather"));
+      stream.pushAll(delta(0, '{"city":"Paris"}'));
+      const interaction = { id: "interaction", status };
+      assert.throws(() => stream.pushAll({ event_type: eventType, interaction }), (error) => {
+        assert.equal(error.code, "INTEGRATION_ERROR");
+        assert.equal(error.eventType, eventType);
+        assert.equal(error.cause, interaction);
+        assert.match(error.message, new RegExp(`^Gemini interaction completed with status ${status}, which is neither finished`));
+        return true;
+      });
+      assert.equal(pool.size, 0);
+    }
+  }
+  const stream = gemini();
+  stream.pushAll(start(0, "weather"));
+  stream.pushAll(delta(0, '{"city":"Paris"}'));
+  assert.deepEqual(stream.pushAll({
+    event_type: "interaction.status_update", interaction_id: "interaction", status: "paused",
+  }), []);
+  assert.deepEqual(stream.finish().map(({ value }) => value), [{ city: "Paris" }]);
 });

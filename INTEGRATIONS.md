@@ -32,7 +32,7 @@ Mistral Conversations, LangChain stream events, and Strands Agents) are unreleas
 | Anthropic Messages and beta Messages | `streamfold/anthropic` | `@anthropic-ai/sdk` 1.14.0 | Real SDK stream decoding, initial inputs, JSON deltas, server tools, beta MCP tool inputs, and `toolRunner` turns |
 | Cohere v2 Chat | `streamfold/cohere` | `cohere-ai` 8.3.1 | Real SDK SSE decoder, camelCase conversion, interleaved calls, no-argument calls, terminal failures |
 | Amazon Bedrock ConverseStream | `streamfold/bedrock` | `@aws-sdk/client-bedrock-runtime` 3.1161.0 | Real SDK event-stream serialization/deserialization through an injected request handler, including tool blocks without input deltas |
-| Gemini Interactions | `streamfold/gemini` | `@google/genai` 3.5.0 | Real SDK Interactions SSE decoder, streamed arguments and terminal outcomes |
+| Gemini Interactions | `streamfold/gemini` | `@google/genai` 3.6.1 (pinned) | Real SDK Interactions SSE decoder, streamed arguments and terminal outcomes, automatic continuation across two synthetic hops |
 | LangChain message chunks | `streamfold/langchain` | `@langchain/core` 1.4.1 | Real `AIMessageChunk`/`convertToChunk` objects, indexed and unindexed arguments |
 | LangChain stream events (`ChatModelStreamEvent`) | `streamfold/langchain` (`langchainStreamEvents`, unreleased) | `@langchain/core` 1.4.1 (pinned), 1.5.1 (separate run); `@langchain/langgraph` 1.7.5 | Real v3 graphs with scripted chat models: core-converted slices, native snapshot and `error` events, `invalid_tool_call`, parallel handles, a model that throws, whole messages, abort, early exit |
 | Pi native `AssistantMessageEvent` | `streamfold/pi` (unreleased) | `@earendil-works/pi-ai` 1.6.0 (pinned) | Offline OpenAI Chat, Anthropic Messages, and Google Gemini GenerateContent decoders, SDK types, split and complete inputs, cancellation |
@@ -190,6 +190,16 @@ message stream does not stop it. Real agents with a scripted
 `MockLanguageModelV4` cover one and two calls, a failed run, retries and
 fallbacks, a call cut off by `length`, abort, and early exit. No provider
 model integration was tested.
+
+With `@google/genai` 3.6.1, a streamed `interactions.create()` that stops at
+the per-request decode limit continues automatically: the SDK sends the next
+request with the hop's `continuation_token` and `previous_interaction_id`, and
+yields both hops' events, each with its own `interaction.created` and
+`interaction.completed`, unchanged. A mocked `fetch` returns two synthetic hops
+in which a function call cut off in the first hop resumes at a restarted index
+in the second. Whether the Gemini API restarts indices or repeats `step.start`
+for a cut-off call was not checked against the live API; the SDK doesn't
+document either.
 
 Gemini's adapter targets **Interactions**, not native GenerateContent object
 arguments. The Ollama example below targets its OpenAI-compatible endpoint,
