@@ -733,8 +733,9 @@ try {
 ```
 
 `update.id` is Claude's `tool_use` ID. Previews are immutable snapshots, and
-calls complete at `content_block_stop` under the Anthropic rules in
-[API.md](../API.md#end-of-stream). Text blocks and the
+calls complete at the event after their `content_block_stop` under the
+Anthropic rules in [API.md](../API.md#built-in-sdk-adapters); a `message_delta`
+with `stop_reason: "refusal"` fails the read. Text blocks and the
 `amazon-bedrock-invocationMetrics` key on the final `message_stop` event are
 ignored. Consume the SDK stream once: if you also need text or metrics, decode
 `chunk.bytes` in your own loop and push each event to `streamfold/anthropic`.

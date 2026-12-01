@@ -491,6 +491,37 @@ and `client.beta.messages.create({ ..., stream: true })` directly. Text, thinkin
 and other non-tool SDK events can remain in the stream and are ignored.
 It collects `tool_use`, `server_tool_use`, and beta `mcp_tool_use` arguments;
 MCP tool-result blocks remain execution outcomes and are ignored.
+
+A call completes when the stream moves on from it, not at its own
+`content_block_stop`: at the next `content_block_start` of any block except
+`fallback`, at the `message_delta` that ends the message, or when the source
+ends. A refusal closes the block it cuts off too, so only the next event shows
+whether a closed call is whole. The eager tool runner in `@anthropic-ai/sdk`
+1.14.0 waits the same way. This is unreleased; Streamfold 0.1.21 completes a
+call at its `content_block_stop`, one event earlier. A server or MCP tool call
+completes when its result block starts.
+
+With server-side `fallbacks` or the SDK's `betaRefusalFallbackMiddleware`, a
+model that refuses mid-reply hands over at a `fallback` content block, and the
+fallback model's events follow on the same stream. Anthropic's refusals and
+fallback guide says to leave the `tool_use` blocks before the turn's final
+`fallback` block out when you send the turn back, with no `tool_result` for
+them. A `fallback` block therefore discards every call that is open or waiting
+to complete, including one the middleware closed mid-JSON, and the read
+continues with the fallback model's calls. A discarded call gets no further
+update and no diagnostic, so treat a call without a `complete` update when the
+read ends as abandoned. A call the model moved on from before the refusal has
+already completed and is not retracted; the SDK's eager runner starts it at the
+same point. To leave it out as well, run calls after the message ends and skip
+every `tool_use` before the final `fallback` block.
+
+A `message_delta` with `stop_reason: "refusal"` fails the read with
+`INTEGRATION_ERROR` and aborts pending calls, with the event as `cause`. It
+means no fallback took over: none is configured, the refusal carried no credit
+token for the middleware, or every model in the chain refused. Anthropic treats
+a refused reply's partial output as incomplete, so a call waiting to complete
+never does. Earlier completions are not retracted.
+
 A tool block's `content_block_start` at an index whose block has not reached
 `content_block_stop` fails with `INTEGRATION_ERROR` and aborts pending calls
 before the new call starts, so no fragment reaches the wrong call. A start at

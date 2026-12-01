@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- **Behavior change:** Anthropic drops tool calls that a refusal cut off before
+  a fallback model took over, and fails the read on a refusal with no
+  fallback. With server-side `fallbacks` or the SDK's
+  `betaRefusalFallbackMiddleware`, the refused model's open blocks close and a
+  `fallback` content block starts before the fallback model's events.
+  Previously the closed call completed, as `{}` when no input had arrived, and
+  a call the middleware closed mid-JSON failed the read with
+  `INCOMPLETE_JSON` even though the fallback model went on to answer.
+  Anthropic's guide leaves those calls out of the turn. A call now completes
+  when the stream moves on from it: at the next `content_block_start` other
+  than `fallback`, at the `message_delta` that ends the message, or at the end
+  of the source, as the SDK's eager tool runner does. Completions arrive one
+  event later than at `content_block_stop`. A `fallback` block discards open
+  and waiting calls without an update or a diagnostic. A `message_delta` with
+  `stop_reason: "refusal"` fails the read with `INTEGRATION_ERROR`, aborts
+  waiting calls, and keeps the event as `cause`; previously the calls stayed
+  completed. A call completed before the refusal is not retracted.
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
