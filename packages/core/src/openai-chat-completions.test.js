@@ -196,7 +196,8 @@ test("Chat Completions rejects ambiguous tool identities and unsupported legacy 
   ]) {
     const pool = createStructuredStreamPool();
     const stream = openAIChatCompletions(pool);
-    stream.pushAll(chunk([start("a", "{}")]));
+    // `a` is incomplete: a new id at its index may only replace a complete call.
+    stream.pushAll(chunk([start("a", "{")]));
     assert.throws(() => stream.pushAll(event), /id/);
     assert.equal(pool.size, 0);
   }
@@ -376,6 +377,183 @@ for (const [name, integration, frame] of sharedChatAdapters) {
     }
   });
 }
+
+// Shapes from servers that omit `index`, or number every chunk's calls from 0.
+// The examples tests run the sourced fixtures through the real openai decoder.
+for (const [name, integration, frame] of sharedChatAdapters) {
+  const read = async (frames) => {
+    let pool;
+    const updates = [];
+    try {
+      for await (const { type, id, partialValue, value } of readStructured(frames, {
+        integration: (ownedPool, options) => {
+          pool = ownedPool;
+          return integration(ownedPool, options);
+        },
+        limits: { snapshots: "immutable" },
+      }))
+        updates.push([type, id, type === "complete" ? value : partialValue]);
+    } catch (error) {
+      return { updates, error, pool };
+    }
+    return { updates, pool };
+  };
+  const call = (id, text, index) => ({
+    ...(index === undefined ? {} : { index }),
+    id,
+    type: "function",
+    function: { name: "weather", arguments: text },
+  });
+  const more = (text) => ({ function: { arguments: text } });
+
+  test(`${name} reads whole calls without an index, as Gemini sends them`, async () => {
+    const { updates, error, pool } = await read([
+      frame(
+        [call("call_paris", '{"city":"Paris"}'), call("call_addis", '{"city":"Addis Ababa"}')],
+        "stop",
+      ),
+    ]);
+    assert.equal(error, undefined);
+    assert.deepEqual(updates, [
+      ["start", "call_paris", undefined],
+      ["update", "call_paris", { city: "Paris" }],
+      ["start", "call_addis", undefined],
+      ["update", "call_addis", { city: "Addis Ababa" }],
+      ["complete", "call_paris", { city: "Paris" }],
+      ["complete", "call_addis", { city: "Addis Ababa" }],
+    ]);
+    assert.equal(pool.size, 0);
+  });
+
+  test(`${name} continues the latest open call when a chunk has no index or id`, async () => {
+    const { updates, error } = await read([
+      frame([call("call_paris", '{"city":"Paris"}'), call("call_rome", '{"city":')]),
+      frame([more('"Ro')]),
+      frame([{ index: null, id: null, type: "function", function: { name: null, arguments: 'me"}' } }]),
+      frame([], "tool_calls"),
+    ]);
+    assert.equal(error, undefined);
+    assert.deepEqual(updates, [
+      ["start", "call_paris", undefined],
+      ["update", "call_paris", { city: "Paris" }],
+      ["start", "call_rome", undefined],
+      ["update", "call_rome", {}],
+      ["update", "call_rome", { city: "Ro" }],
+      ["update", "call_rome", { city: "Rome" }],
+      ["complete", "call_paris", { city: "Paris" }],
+      ["complete", "call_rome", { city: "Rome" }],
+    ]);
+  });
+
+  test(`${name} finishes a complete call when a new id reuses its index, as LiteLLM numbers them`, async () => {
+    const { updates, error } = await read([
+      frame([call("call_paris", '{"city":"Paris"}', 0)]),
+      frame([call("call_addis", '{"city":"Addis Ababa"}', 0)]),
+      frame([], "tool_calls"),
+    ]);
+    assert.equal(error, undefined);
+    assert.deepEqual(updates, [
+      ["start", "call_paris", undefined],
+      ["update", "call_paris", { city: "Paris" }],
+      ["complete", "call_paris", { city: "Paris" }],
+      ["start", "call_addis", undefined],
+      ["update", "call_addis", { city: "Addis Ababa" }],
+      ["complete", "call_addis", { city: "Addis Ababa" }],
+    ]);
+  });
+
+  test(`${name} fails closed instead of mixing two calls' arguments`, async () => {
+    const opened = (id, value) => [
+      ["start", id, undefined],
+      ["update", id, value],
+    ];
+    for (const [label, frames, message, before] of [
+      [
+        "id-less chunk while two calls are incomplete",
+        [frame([call("a", '{"city":'), call("b", '{"city":')]), frame([more('"Paris"}')])],
+        /no index or id while calls a, b are open/,
+        [...opened("a", {}), ...opened("b", {})],
+      ],
+      [
+        "id-less chunk while an earlier call is incomplete",
+        [frame([call("a", '{"city":'), call("b", '{"city":"Rome"}')]), frame([more('"Paris"}')])],
+        /no index or id while calls a, b are open/,
+        [...opened("a", {}), ...opened("b", { city: "Rome" })],
+      ],
+      [
+        "named call with no id or index while a call is open",
+        [frame([call("a", '{"city":')]), frame([call(null, '{"city":"Rome"}')])],
+        /weather has no id or index/,
+        opened("a", {}),
+      ],
+      [
+        "id-less text after the open call is complete",
+        [frame([call("a", '{"city":"Paris"}')]), frame([more('{"city":"Rome"}')])],
+        /after tool call a was complete/,
+        opened("a", { city: "Paris" }),
+      ],
+      [
+        "repeated id without an index after its call is complete",
+        [frame([call("0", '{"city":"Paris"}')]), frame([call("0", '{"city":"Rome"}')])],
+        /after tool call 0 was complete/,
+        opened("0", { city: "Paris" }),
+      ],
+      [
+        "first chunk with an empty id and no index",
+        [frame([call("", '{"city":"Paris"}')])],
+        /missing its id/,
+        [],
+      ],
+      [
+        "new id at an index whose call is incomplete",
+        [frame([call("a", '{"city":', 0)]), frame([call("b", '"Paris"}', 0)])],
+        /id changed from a to b at index 0/,
+        opened("a", {}),
+      ],
+      [
+        "new id at an index whose call is an unfinished number",
+        [frame([call("a", "42", 0)]), frame([call("b", "{}", 0)])],
+        /id changed from a to b/,
+        opened("a", 42),
+      ],
+      [
+        "new id at a complete call's index that reuses another call's id",
+        [frame([call("a", "{}", 0), call("b", "{}", 1)]), frame([call("b", "{}", 0)])],
+        /reused/,
+        [...opened("a", {}), ...opened("b", {})],
+      ],
+    ]) {
+      const { updates, error, pool } = await read(frames);
+      assert.equal(error?.code, "INTEGRATION_ERROR", label);
+      assert.match(error.message, message, label);
+      assert.deepEqual(updates, before, label);
+      assert.equal(pool.size, 0, label);
+    }
+  });
+}
+
+test("mistralChat finishes an object-argument call when the SDK's default index 0 repeats", async () => {
+  // The Mistral SDK fills a missing `index` with 0, so separate calls share it.
+  const frame = (tools, reason = null) => ({ data: camelChunk(tools, reason) });
+  const call = (id, city) => ({
+    index: 0,
+    id,
+    type: "function",
+    function: { name: "weather", arguments: { city } },
+  });
+  const updates = [];
+  for await (const { type, id, value } of readStructured(
+    [frame([call("call_paris", "Paris")]), frame([call("call_rome", "Rome")]), frame([], "tool_calls")],
+    { integration: mistralChat },
+  ))
+    updates.push([type, id, value]);
+  assert.deepEqual(updates, [
+    ["start", "call_paris", undefined],
+    ["complete", "call_paris", { city: "Paris" }],
+    ["start", "call_rome", undefined],
+    ["complete", "call_rome", { city: "Rome" }],
+  ]);
+});
 
 test("Chat Completions keeps strict JSON and pool limits", () => {
   for (const [limits, text, code] of [

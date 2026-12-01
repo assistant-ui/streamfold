@@ -196,6 +196,37 @@ arguments. The Ollama example below targets its OpenAI-compatible endpoint,
 not native `/api/chat` object arguments. Completed argument objects do not need
 incremental string parsing.
 
+## OpenAI-compatible tool calls without an index
+
+Checked on 2026-12-01 with offline fixtures through `openai` 7.47.0's
+`chat.completions.create({ stream: true })` decoder. No server was called, and
+no fixture is a recorded response; each one names its source. Streamfold reads
+these shapes from a build containing this change, not from 0.1.21. The
+[API reference](API.md#built-in-sdk-adapters) lists the rules.
+
+| Server | Shape | Source | Result |
+| --- | --- | --- | --- |
+| Gemini OpenAI-compatible endpoint | Whole calls with no `index`, `id: "0"`, `finish_reason: "stop"` | Bug reports quoting gemini-2.0-flash-exp and gemini-1.5-pro-latest output ([59886](https://discuss.ai.google.dev/t/59886), [58174](https://discuss.ai.google.dev/t/58174)); vercel/ai's openai-compatible chunk schema notes "google does not send index" | Reads each call by its ID; fails if a later call repeats `"0"` |
+| Gemini 2.5 | `id: ""` and no `index` | A non-streaming report for gemini-2.5-pro-exp-03-25 ([77073](https://discuss.ai.google.dev/t/77073)) | Fails: the call has no usable ID |
+| Fireworks | No `index`; continuations with `id: null` | Its API reference's `DeltaMessage` schema. Low confidence: its function-calling guide reads `tool_call.index` | Reads it |
+| Cerebras | `index: null`, `id: null` on continuations | `@cerebras/cerebras_cloud_sdk` 1.92.0 types only | Reads it |
+| LiteLLM proxy | Each chunk's calls numbered from 0, so one whole call per chunk arrives at index 0 with a new ID | `litellm/types/utils.py` lines 1709-1727 at `5da7b23` | Reads it when each earlier call is complete; fails otherwise |
+
+Each SDK decoder handles a missing `index` differently:
+
+- `openai` 7.47.0's `create({ stream: true })` passes chunks through unchanged.
+  Its `chat.completions.stream()` helper throws `invalid tool call index:
+  undefined`, so pass the `create` stream to `openAIChatCompletions`.
+- `@openrouter/sdk` 1.5.137 requires `index` and throws a `ZodError`.
+- `@mistralai/mistralai` 3.4.0 fills a missing `index` with 0, like LiteLLM.
+- `@openai/agents` 0.22.0 keys calls by `index` in its own accumulator. Given two
+  calls without one, its Runner returns a single call under the first ID with
+  both argument strings joined. `openAIAgents` reports the two calls
+  separately, so its updates no longer match the call the Runner executes.
+
+Without an index, Streamfold can tell calls apart only by ID. It fails when a
+chunk has neither and more than one open call could take its arguments.
+
 ## AG-UI client boundary
 
 The AG-UI checks added on 2026-11-19 use the real `HttpAgent` client with

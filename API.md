@@ -566,10 +566,29 @@ Create one integration per Chat Completions request. It correlates function
 arguments by choice and tool index and emits the provider's call ID. The first
 chunk for each function must carry a nonempty, unique ID. Later chunks may omit
 the ID or send `null` or `""`, as some OpenAI-compatible servers do; the function
-keeps its first ID. `function.arguments: null` adds no argument text. A
-different nonempty ID, a reused ID, invalid indices, and tool data after a
-finished choice fail the stream.
+keeps its first ID. `function.arguments: null` adds no argument text. A reused
+ID, an invalid index, and tool data after a finished choice fail the stream.
 Use `pushAll` or `readStructured` to retain every update in multi-tool chunks.
+
+Some OpenAI-compatible servers omit a tool call's `index` or send
+`index: null`, and LiteLLM numbers each chunk's calls from 0. Streamfold
+reads these shapes by ID and never adds one call's argument text to another:
+
+| Tool chunk | Result |
+| --- | --- |
+| No index, new nonempty ID | Starts a new call |
+| No index, the ID of an open call | Continues that call |
+| No index and no ID | Continues the latest open call when every other open call is complete; otherwise fails |
+| No index and no ID, with a function name | Fails, because it starts a call that has no ID |
+| No index, argument text for a call that is already complete | Fails |
+| New ID at an index whose call is complete | Completes the earlier call, then starts the new one |
+| New ID at an index whose call is incomplete | Fails ("tool id changed") |
+
+A call is complete once its arguments hold a closed object, array, or string,
+which is the parser's `complete` state. A number or a bare literal such as
+`true` never completes early. Each failure is an `INTEGRATION_ERROR` and aborts
+every pending parser. A first chunk with neither an index nor a nonempty ID
+can't be read.
 
 A choice completes only on `finish_reason: "tool_calls"` or `"stop"`, after any
 arguments in that chunk. Empty arguments remain invalid JSON; they are not
@@ -587,7 +606,10 @@ validate the tool schema or execute the call.
 The unreleased `openRouter` adapter from `streamfold/openrouter` accepts the
 decoded stream from `await sdk.chat.send({ chatRequest: { ..., stream: true } })`.
 It reads `delta.toolCalls` and `finishReason` with the same choice and call
-index rules. A provider error preserves its message and details in `cause`.
+index rules, including calls without an index, though `@openrouter/sdk`
+1.5.137 requires `index` and throws a `ZodError` on such chunks before
+Streamfold sees them.
+A provider error preserves its message and details in `cause`.
 See the [OpenRouter example](examples/README.md#openrouter-chat).
 
 #### OpenAI Agents Runner (unreleased)
@@ -613,7 +635,7 @@ with `data.type === "model"` and dispatches `data.event` by the SDK's `source`:
 
 | Source | Argument lifecycle |
 | --- | --- |
-| `openai-chat-completions` | Emits the function call ID. Uses Chat Completions finish reasons and resets choice/tool indexes at each `response_done`. |
+| `openai-chat-completions` | Emits the function call ID. Uses Chat Completions finish reasons and resets choice/tool indexes at each `response_done`. Reads calls without an index like `openAIChatCompletions`, but the Runner's own accumulator in `@openai/agents` 0.22.0 merges them into one call under the first ID. |
 | `openai-responses` | Emits the output item ID for function calls and hosted MCP calls, following the `openAI` rules. The argument-done event supplies authoritative JSON. Pending arguments finalize under the Responses EOF rules at turn end or normal EOF. |
 
 Use one integration per sequential Runner stream. Preserve its model turn
@@ -913,7 +935,9 @@ to `readStructured` with `integration: mistralChat`. The unreleased
 `frame.data.choices` and tracks each function by choice and tool index. A new
 pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder or an
 empty ID can continue a known pair, as can its original ID. Conflicting IDs or
-reuse at another pair fail with `INTEGRATION_ERROR`.
+reuse at another pair fail with `INTEGRATION_ERROR`. The SDK fills a missing
+tool `index` with 0, so separate calls can share index 0; a new ID there
+follows the Chat Completions rule for a new ID at a used index.
 
 String arguments stream as deltas. A whole argument object supersedes earlier
 deltas and seals the call's arguments. The adapter emits its final value on
