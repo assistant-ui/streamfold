@@ -1,5 +1,6 @@
 import { createStructuredStream } from "../index.js";
 import { hasUnsafeKey } from "./unsafe-keys.js";
+import { pathOf } from "./patch-paths.js";
 
 const samePath = (left, right) =>
   left.length === right.length && left.every((key, index) => key === right[index]);
@@ -95,18 +96,19 @@ class StreamfoldParser {
     const session = this.session;
     for (const change of update.changes) {
       if (hasUnsafeKey(change)) throw new Error("Unsafe argument key");
+      const path = pathOf(change);
       if (change.op === "complete") {
-        if (session.token && samePath(session.token, change.path)) session.token = undefined;
-        if (session.containers.at(-1) && samePath(session.containers.at(-1), change.path))
+        if (session.token && samePath(session.token, path)) session.token = undefined;
+        if (session.containers.at(-1) && samePath(session.containers.at(-1), path))
           session.containers.pop();
       } else if (change.op === "set") {
         if (change.value !== null && typeof change.value === "object") {
-          session.containers.push(change.path);
+          session.containers.push(path);
           session.token = undefined;
         } else {
           session.token =
             typeof change.value === "string" || typeof change.value === "number"
-              ? change.path
+              ? path
               : undefined;
         }
       }

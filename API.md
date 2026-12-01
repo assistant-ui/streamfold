@@ -151,6 +151,18 @@ copy: changing it does not change `partialValue`. Pushes that leave the root
 open, or close a root opened by an earlier push, still report one patch per
 value, so their patch count grows with the values in that push.
 
+A path up to eight segments deep is copied into each patch. A deeper path is
+shared: patches under the same prefix hold it once, and each patch builds its
+own array the first time `path` is read, then returns that same array. A push's
+memory therefore grows with its values, not its values times their depth. On
+Node 24, one push of 100,000 numbers nested 128 deep, left open, retains about
+30 MiB, the same as at depth 1; before, it retained about 226 MiB. Reading
+every `path` of such a push still builds every array. A deep `path` is an own,
+enumerable getter, so property reads, spreads, `JSON.stringify`,
+`structuredClone`, and deep equality see a plain array, but `util.inspect` and
+`console.log` show `[Getter/Setter]`. A patch frozen before its first read
+builds an equal array on each read.
+
 Live values are shared with the scanner. Copy them before removing properties
 that may still receive updates. Later patches require existing path segments to
 be own properties: a deleted container or string append target throws
