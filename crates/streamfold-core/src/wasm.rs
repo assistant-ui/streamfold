@@ -1,6 +1,7 @@
 //! Wasm exports used by `packages/core/src/internal/wasm-runtime.js`.
 //!
-//! A parser handle is the address of a boxed `WasmParser` from `streamfold_parser_new`.
+//! A parser handle is the address of a `WasmParser` that `streamfold_parser_new` boxed
+//! as a one-element slice.
 //! Every other export takes a handle and is `unsafe` because it trusts the caller to
 //! pass a live one: returned by `streamfold_parser_new` on the same instance and not yet
 //! passed to `streamfold_parser_free`. The JS runtime upholds this by giving each
@@ -14,6 +15,9 @@ const DEPTH_MASK: u32 = 0x00ff_ffff;
 const COMPLETE_FLAG: u32 = 1 << 24;
 const IN_STRING_FLAG: u32 = 1 << 25;
 const PENDING_FLAG: u32 = 1 << 26;
+/// The patch buffer holds more than the parser keeps between calls; the
+/// caller frees it with `streamfold_parser_release_patches` after reading it.
+const RELEASE_FLAG: u32 = 1 << 27;
 const ERROR_SHIFT: u32 = 28;
 /// Patch bytes built per call. A whole document in one push is processed in
 /// batches of this size, so its patches never sit in Wasm memory all at once.
@@ -57,6 +61,9 @@ impl WasmParser {
 
     fn encode(&mut self, result: Result<StreamState, StreamError>) -> u32 {
         match result {
+            Ok(state) if self.parser.has_spare_patch_capacity() => {
+                encode_state(state) | RELEASE_FLAG
+            }
             Ok(state) => encode_state(state),
             Err(error) => {
                 let code = match error {
@@ -94,6 +101,10 @@ impl WasmParser {
                         self.error_offset = offset;
                         8
                     }
+                    StreamError::OutOfMemory { offset } => {
+                        self.error_offset = offset;
+                        9
+                    }
                 };
                 encode_state(self.parser.state()) | (code << ERROR_SHIFT)
             }
@@ -117,14 +128,23 @@ fn encode_state(state: StreamState) -> u32 {
 unsafe fn parser_mut<'a>(handle: usize) -> &'a mut WasmParser {
     assert_ne!(handle, 0);
     // SAFETY: a live handle is the pointer `Box::into_raw` returned in
-    // `streamfold_parser_new` and has not been freed, so it is aligned and points to an
-    // initialized `WasmParser`. The caller guarantees the borrow is unique.
+    // `streamfold_parser_new`, to the only element of a boxed slice, and has not been
+    // freed, so it is aligned and points to an initialized `WasmParser`. The caller
+    // guarantees the borrow is unique.
     unsafe { &mut *(handle as *mut WasmParser) }
 }
 
+/// Returns 0 when Wasm memory has no room for another parser.
 #[unsafe(no_mangle)]
 pub extern "C" fn streamfold_parser_new(max_depth: usize, max_bytes: usize) -> usize {
-    Box::into_raw(Box::new(WasmParser::new(max_depth, max_bytes))) as usize
+    // `Box::new` aborts the instance when allocation fails, so the parser is
+    // boxed as a one-element slice, whose allocation can fail with an error.
+    let mut parser = Vec::new();
+    if parser.try_reserve_exact(1).is_err() {
+        return 0;
+    }
+    parser.push(WasmParser::new(max_depth, max_bytes));
+    Box::into_raw(parser.into_boxed_slice()).cast::<WasmParser>() as usize
 }
 
 /// # Safety
@@ -133,14 +153,18 @@ pub extern "C" fn streamfold_parser_new(max_depth: usize, max_bytes: usize) -> u
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn streamfold_parser_free(handle: usize) {
     if handle != 0 {
-        // SAFETY: a live handle came from `Box::into_raw` and has not been freed, and
-        // the caller never uses it again, so this reclaims the only owner exactly once.
+        let parser = std::ptr::slice_from_raw_parts_mut(handle as *mut WasmParser, 1);
+        // SAFETY: a live handle is the start of the one-element boxed slice that
+        // `streamfold_parser_new` leaked and has not been freed, and the caller never
+        // uses it again, so this reclaims the only owner exactly once.
         unsafe {
-            drop(Box::from_raw(handle as *mut WasmParser));
+            drop(Box::from_raw(parser));
         }
     }
 }
 
+/// Returns 0 when Wasm memory has no room for `capacity` input bytes.
+///
 /// # Safety
 ///
 /// `handle` must be live (see the module docs).
@@ -148,9 +172,10 @@ pub unsafe extern "C" fn streamfold_parser_free(handle: usize) {
 pub unsafe extern "C" fn streamfold_parser_input(handle: usize, capacity: usize) -> usize {
     // SAFETY: the caller passes a live handle, and this is the only borrow of it.
     let parser = unsafe { parser_mut(handle) };
-    parser
-        .input
-        .reserve_exact(capacity.saturating_sub(parser.input.len()));
+    let additional = capacity.saturating_sub(parser.input.len());
+    if parser.input.try_reserve_exact(additional).is_err() {
+        return 0;
+    }
     parser.input.resize(capacity, 0);
     parser.input.as_mut_ptr() as usize
 }
@@ -257,4 +282,16 @@ pub unsafe extern "C" fn streamfold_parser_output_len(handle: usize) -> usize {
     // SAFETY: the caller passes a live handle, and this is the only borrow of it.
     let parser = unsafe { parser_mut(handle) };
     parser.parser.patch_bytes().len()
+}
+
+/// Frees the patches of a call that returned `RELEASE_FLAG`, after they were read.
+///
+/// # Safety
+///
+/// `handle` must be live (see the module docs).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn streamfold_parser_release_patches(handle: usize) {
+    // SAFETY: the caller passes a live handle, and this is the only borrow of it.
+    let parser = unsafe { parser_mut(handle) };
+    parser.parser.release_patches();
 }

@@ -1,6 +1,6 @@
 import { createStructuredStream, createStructuredStreamPool } from "./index.js";
 import { annotateError } from "./internal/errors.js";
-import { hasUnsafeKey } from "./internal/unsafe-keys.js";
+import { hasUnsafeKey, unsafeKeyError } from "./internal/unsafe-keys.js";
 import { assertOptionsObject } from "./internal/options.js";
 import { createEmptyArguments, createIntegration } from "./internal/integration.js";
 
@@ -122,7 +122,7 @@ export const createToolInputParser = (options) => {
       const update = parser.push(delta);
       if (update.changes.some(hasUnsafeKey)) {
         parser.dispose();
-        throw new SyntaxError("Streamfold: unsafe key in tool input");
+        throw unsafeKeyError();
       }
       return update.partialValue;
     },

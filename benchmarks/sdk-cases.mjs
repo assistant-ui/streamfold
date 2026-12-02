@@ -179,6 +179,12 @@ export const createSdkCases = (inputs) => [
         type: "content_block_stop",
         index: input.index,
       })),
+      {
+        type: "message_delta",
+        delta: { stop_reason: "tool_use", stop_sequence: null },
+        usage: { output_tokens: 1 },
+      },
+      { type: "message_stop" },
     ],
   },
   {
