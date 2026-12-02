@@ -277,6 +277,146 @@ inputs; act only on `complete` updates. Pending calls are discarded on exit.
 Import `createStructuredStreamPool` from `streamfold` and `agUI` from
 `streamfold/ag-ui`. These checks do not contact a live AG-UI backend.
 
+## Compatible SDKs and servers
+
+These SDKs and servers need no adapter of their own; their streams already fit
+a shipped reader. Checked on 2026-12-01 on main (86ad240) with the offline
+fixtures in [`examples/compatible-providers.test.mjs`](examples/compatible-providers.test.mjs).
+Each fixture names the file and line, at a pinned version or commit, or the doc
+URL its shape comes from. None is a recorded response, and no provider or
+server was called. Snippets are in
+[examples/README.md](examples/README.md#compatible-sdks-and-servers).
+
+### Chat Completions-compatible SDKs and servers
+
+Read these with `openAIChatCompletions` from `streamfold/openai`. Servers are
+reached through the `openai` SDK with a `baseURL`, and each fixture runs through
+`openai` 7.47.0's real decoder. Rows marked **next release** work on main and
+fail on 0.1.21 with `INTEGRATION_ERROR` ("tool id changed" or "tool type
+changed") or `INVALID_CHUNK`.
+
+| Provider or server | Stream detail the fixture covers | Result |
+| --- | --- | --- |
+| Groq (`groq-sdk`) | `x_groq` metadata on chunks | Works |
+| Together (`together-ai`) | id, type, and name repeated on every chunk | Works |
+| Cerebras (`@cerebras/cerebras_cloud_sdk`) | Tool calls that carry `index` | Works |
+| Writer (`writer-sdk`, `client.chat.chat`) | Writer fields such as `graph_data` in the delta | Works |
+| vLLM `qwen3_coder`, `qwen3_xml`, `granite`, `mistral`, `kimi_k2`, `llama3_json`, `hermes`, `deepseek_v3`, gpt-oss (`openai`) | Name first, then arguments. `llama3_json` puts the whole arguments in the finish chunk; `hermes` and `deepseek_v3` can send the name and the first arguments as two entries in one chunk | Works |
+| vLLM with `tool_choice: "required"` or a named tool | `name: null` continuations; a named tool finishes with `stop` | Works |
+| vLLM `pythonic` | `id: null` continuations | **Next release** |
+| SGLang | `id: null` and `name: null` continuations, then a separate finish frame | **Next release** |
+| llama.cpp `llama-server` | id and name repeated when the parsed name grows; usage chunk | Works |
+| Ollama `/v1` | Each call whole in one chunk | Works |
+| LiteLLM proxy | `type` on every chunk | Works |
+| DeepSeek | id, type, and name on the first chunk only | Works |
+| Moonshot/Kimi | `weather:0` ids; a `builtin_function` call sent in one chunk is skipped | Works |
+| Qwen/DashScope compatible mode | `id: ""` continuations | **Next release** |
+| Qwen-Omni | Audio chunks and the same id on every chunk. Its docs show `arguments=None` on the first chunk, which can't be told apart from an omitted field | Works when omitted; `null` needs the **next release** |
+| LM Studio | A raw capture with `type` on continuations | Works |
+| LM Studio | `id: null` and `type: null` continuations, as its docs print them | **Next release** |
+| Azure OpenAI | A prompt-filter chunk with empty `choices`; annotation chunks after the finish | Works |
+| Azure AI Inference (`@azure-rest/ai-inference`) | The SDK doesn't decode streams; parse its `createSseStream` messages until `[DONE]` | Works |
+
+The Groq, Together, and Writer fixtures also passed through `groq-sdk` 1.6.0,
+`together-ai` 1.3.0, and `writer-sdk` 3.0.0's own decoders in a scratch install.
+They aren't devDependencies here.
+
+Streams whose tool calls have no `index`, from Cerebras, Fireworks, or
+Gemini's OpenAI-compatible endpoint, are covered in
+[OpenAI-compatible tool calls without an index](#openai-compatible-tool-calls-without-an-index);
+they also need the next release.
+
+Current limits:
+
+- A `finish_reason` other than `stop` or `tool_calls` fails the read. That
+  includes Together's `eos` and DeepSeek's `insufficient_system_resource`.
+- Azure's asynchronous content filter can send `finish_reason:
+  "content_filter"` after a call completed. The read fails, but the call's
+  `complete` update was already yielded.
+- A Kimi `builtin_function` call split across chunks fails with
+  `INTEGRATION_ERROR`: a later fragment has no `type`, so it can't be told
+  apart from a function call that lost its first chunk.
+
+### Anthropic on Bedrock and Vertex AI
+
+`@anthropic-ai/bedrock-sdk` 1.2.0 and `@anthropic-ai/vertex-sdk` 1.1.4 build
+`messages` and `beta.messages` from the base SDK, so `create({ stream: true })`
+returns the base SDK's `Stream` of Messages events. Pass it to `anthropic`
+unchanged. The Bedrock client turns the AWS event stream back into SSE before
+the base SDK decodes it (`src/core/streaming.ts:45-95`); the Vertex client
+re-exports the base SDK's streaming module (`src/core/streaming.ts:1`). With the
+real clients, fixed credentials, and an injected `fetch`, both completed a
+tool call through `anthropic` on `messages` and `beta.messages` in a scratch
+install. Bedrock 1.2.0 needs `@anthropic-ai/sdk` 1.16.0 or newer, and this
+repository pins 1.14.0, so neither is a devDependency. The
+[InvokeModel example](examples/README.md#bedrock-invokemodel-with-claude) is
+for `@aws-sdk/client-bedrock-runtime`; users of the Bedrock SDK don't need it.
+
+### Anthropic fine-grained tool streaming
+
+With `eager_input_streaming: true` on a tool, the API streams its input
+without validating it, so a block can close with cut-off or invalid JSON
+([Anthropic docs](https://platform.claude.com/docs/en/agents-and-tools/tool-use/fine-grained-tool-streaming)).
+Through `@anthropic-ai/sdk` 1.14.0's decoder:
+
+- Input cut off at `max_tokens` fails the read with `INCOMPLETE_JSON` at
+  the `message_delta` after its `content_block_stop`, and invalid input fails
+  with `INVALID_JSON` at the `content_block_delta` that broke it. `error.id` is
+  the call's id.
+- The error doesn't carry the raw text, which Anthropic suggests sending back
+  as `{"INVALID_JSON": "<raw text>"}` in an `is_error` tool result. Keep it
+  yourself as the events pass; the example shows how.
+- One bad call ends the read. Other calls in the same message, including ones
+  already streaming, don't complete.
+
+### Cloudflare Workers AI
+
+Raw `env.AI.run(model, { stream: true })` output isn't Chat Completions chunks.
+Of its three formats, the native `response`/`tool_calls` frames and the
+Anthropic events from Claude models give `openAIChatCompletions` no error, no
+tool input, and a `NO_TOOL_EVENTS` diagnostic. The OpenAI-style frames fail
+with `INTEGRATION_ERROR`, because they never send a `finish_reason`; 0.1.21
+fails one chunk earlier, on a final tool call with no `index`.
+
+Use an AI SDK provider instead and read `streamText().fullStream` with
+`vercelAI`:
+
+- `createAI` from `agents/models/ai-sdk` (`agents` 0.34.1) reads all three
+  formats and keeps the upstream ids, such as `toolu_1` and `call_1`. It
+  generates one only when a frame has none, as native frames don't.
+- `workers-ai-provider` 4.0.1 reads the native and OpenAI-style formats, not
+  Anthropic events, and rewrites every id as `<id>::cf-wai-tool-call::<random>`.
+  Key your UI by the rewritten id; the provider strips the suffix when it sends
+  results back. This version deprecates its `createWorkersAI` in favor of
+  `createAI`.
+
+Both packages ran in a scratch install against a fake `binding.run`. The
+frames were rebuilt from the two packages' parsers, not captured from Workers
+AI. In the repository, a `MockLanguageModelV4` that emits the provider's parts
+covers the `vercelAI` side.
+
+### Pydantic AI
+
+Pydantic AI's `VercelAIAdapter` (2.77.0) writes the AI SDK UI message stream,
+so read its chunks with `vercelAI`. A call completes at `tool-input-available`,
+which Pydantic AI sends after it validates the arguments. An `error` frame
+fails the read, and so does the `tool-input-error` it sends for invalid
+arguments with `sdk_version` 6 or 7. The fixture runs through `ai` 7.0.166's
+`DefaultChatTransport`, which parses and validates each frame; Pydantic AI
+itself wasn't run.
+
+### node-llama-cpp
+
+node-llama-cpp 3.22.4 reports function-call arguments through the
+`onFunctionCallParamsChunk` callback, not a stream, so map its chunks with
+`defineAdapter`. Chunks carry no id; calls run one at a time, so
+`call-${callIndex}` is unique within one `prompt()`. node-llama-cpp logs an
+error thrown in the callback and keeps generating, so keep the first error and
+throw it after the prompt. A function without parameters sends no chunks. A
+prompt that stops mid-call, from an abort or `maxTokens`, never sends
+`done: true`, and `finish()` fails with `INCOMPLETE_JSON`. The tests call the
+callback directly; node-llama-cpp wasn't installed.
+
 ## AI SDK `useChat` transports
 
 `DefaultChatTransport` responses work with `vercelAI` as it is.
@@ -376,7 +516,7 @@ Run the checked-in SDK fixtures and type boundaries without credentials:
 ```bash
 pnpm install --frozen-lockfile
 pnpm typecheck
-node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs examples/mastra.test.mjs examples/langgraph-remote.test.mjs examples/anthropic-tool-runner.test.mjs
+node --test benchmarks/*conformance.test.mjs benchmarks/sdk-cases.test.mjs benchmarks/ag-ui-sdk.test.mjs examples/mistral*.test.mjs examples/bedrock-invoke-claude.test.mjs examples/mastra.test.mjs examples/langgraph-remote.test.mjs examples/anthropic-tool-runner.test.mjs examples/compatible-providers.test.mjs
 pnpm check
 pnpm pack:check
 ```

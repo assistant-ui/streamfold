@@ -507,6 +507,13 @@ composable integration value:
 | `streamfold/strands` (unreleased) | `strands` (Strands Agents) |
 | `streamfold/ag-ui` | `agUI` |
 
+Many SDKs and servers need no adapter of their own. Groq, Together, Writer,
+vLLM, SGLang, llama.cpp, LiteLLM, and other Chat Completions servers work with
+`openAIChatCompletions`; Anthropic's Bedrock and Vertex SDKs with `anthropic`;
+Workers AI through an AI SDK provider, and Pydantic AI, with `vercelAI`; and
+node-llama-cpp through `defineAdapter`. [INTEGRATIONS.md](INTEGRATIONS.md#compatible-sdks-and-servers)
+lists them with their current limits.
+
 Each factory checks its arguments when called, before any event arrives.
 `pool` must be a `StructuredStreamPool` or `undefined`; a pool is recognized by
 its methods, so one from another copy of Streamfold works. `options` must be an
@@ -615,6 +622,12 @@ not its block closes. The SDK's own `partialParse(" ")` throws too.
 Pending Anthropic input metadata is released on terminal errors, failed
 finalization, and managed reader disposal, including cancellation and early
 return. Successful manual integrations still retain their completion history.
+With fine-grained tool streaming (`eager_input_streaming: true`), the API
+doesn't validate tool input, so a block can close with cut-off or invalid
+JSON. The read then fails with `INCOMPLETE_JSON` or `INVALID_JSON` and the
+call's `id`, and other calls in the message don't complete. The error doesn't
+carry the raw text; [examples/README.md](examples/README.md#anthropic-fine-grained-tool-streaming)
+shows how to keep it.
 
 The OpenAI integration accepts `client.responses.create({ ..., stream: true })`
 directly, including SDK event interfaces for text and other non-tool events.

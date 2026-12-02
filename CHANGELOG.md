@@ -176,6 +176,20 @@
 - Document Hugging Face `chatCompletionStream` compatibility with
   `openAIChatCompletions`, from the SDK's source. No Hugging Face SDK or
   server was run.
+- Document SDKs and servers that work through existing readers, with offline
+  fixtures in `examples/compatible-providers.test.mjs` that name each shape's
+  source. Groq, Together, Cerebras, Writer, vLLM, llama.cpp, Ollama, LiteLLM,
+  DeepSeek, Moonshot/Kimi, Azure OpenAI, and Azure AI Inference work with
+  `openAIChatCompletions`; SGLang, vLLM's `pythonic` parser, Qwen's `id: ""`
+  chunks, Qwen-Omni's `arguments: null`, and LM Studio's `id: null` chunks
+  need the next release. `@anthropic-ai/bedrock-sdk` and
+  `@anthropic-ai/vertex-sdk` work with `anthropic`. Workers AI through an AI
+  SDK provider, and Pydantic AI, work with `vercelAI`; node-llama-cpp works
+  through `defineAdapter`. Also document the
+  current limits: other finish reasons such as Together's `eos`, Azure's late
+  `content_filter`, and Anthropic fine-grained tool streaming errors that don't
+  carry the raw input. The Pi snippet in `examples/README.md` now imports
+  `stream` from `@earendil-works/pi-ai/compat`, where Pi AI 1.6.0 exports it.
 
 - Add `mistralConversations` from `streamfold/mistral` for Mistral
   Conversations streams: `client.beta.conversations.startStream`,
