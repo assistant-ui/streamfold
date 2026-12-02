@@ -122,7 +122,11 @@ export function isStructuredStreamError(
 ): error is StructuredStreamError;
 
 export interface StructuredStreamDiagnostic {
-  readonly code: "NO_TOOL_EVENTS" | "UNMATCHED_TOOL_EVENT" | "STREAM_ERROR";
+  readonly code:
+    | "NO_TOOL_EVENTS"
+    | "UNMATCHED_TOOL_EVENT"
+    | "SKIPPED_TOOL_CALL"
+    | "STREAM_ERROR";
   readonly message: string;
   readonly adapter: string;
   readonly eventType?: string;

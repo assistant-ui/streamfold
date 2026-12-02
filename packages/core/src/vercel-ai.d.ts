@@ -20,11 +20,15 @@ export type VercelAiToolInputEvent =
       readonly type: "tool-input-start";
       readonly id: string;
       readonly toolName: string;
+      /** `"text"` input is not JSON; the reader skips that call. */
+      readonly inputEncoding?: "json" | "text" | undefined;
     }
   | {
       readonly type: "tool-input-start";
       readonly toolCallId: string;
       readonly toolName: string;
+      /** `"text"` input is not JSON; the reader skips that call. */
+      readonly inputEncoding?: "json" | "text" | undefined;
     }
   | {
       readonly type: "tool-input-delta";

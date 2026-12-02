@@ -21,7 +21,7 @@ Mistral Conversations, LangChain stream events, and Strands Agents) are unreleas
 | Event source | Import | SDK tested | Evidence |
 | --- | --- | --- | --- |
 | assistant-stream chunks | `streamfold/assistant-ui` | `assistant-stream` 0.3.54 | Partial-value and field-state conformance; event/lifecycle fixtures; production demo |
-| Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.166 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, and failure tests |
+| Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.166 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, skipped text-encoded inputs (also through `DefaultChatTransport`), and failure tests |
 | Mistral `chat.stream` | `streamfold/mistral` (`mistralChat`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder, interleaved IDs, whole argument objects, truncation, stalled reader cancellation |
 | Mistral Conversations `startStream`, `appendStream`, `restartStream` | `streamfold/mistral` (`mistralConversations`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder for all three methods, interleaved parallel calls, the SDK's `UNKNOWN` fallback, error events, EOF before `conversation.response.done`, stalled reader cancellation, SDK types |
 | OpenAI Responses | `streamfold/openai` (`openAI`) | `openai` 7.47.0 | Real SDK SSE decoder with synthetic responses, remote MCP calls, failures, and incomplete endings |

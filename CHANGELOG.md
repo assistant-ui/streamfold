@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `vercelAI` skips tool calls whose input is text-encoded instead of failing
+  the read. `ai` 7.0.142 and later mark OpenAI custom (free-form) tool input
+  with `inputEncoding: "text"` on `tool-input-start`, and its deltas are raw
+  text. The reader parsed them as JSON and failed with `INVALID_JSON`, losing
+  every later call in the stream. It now ignores every event for that call,
+  including an invalid final input, and emits a new `SKIPPED_TOOL_CALL`
+  diagnostic. JSON calls in the same stream still stream and complete, from
+  `fullStream`, `toUIMessageStream()`, and `DefaultChatTransport`.
 - Give three errors a Streamfold `code`, so `isStructuredStreamError` accepts
   them and callers can switch on the code. Each message now says how to fix
   it, and no message or `cause` carries argument text.
