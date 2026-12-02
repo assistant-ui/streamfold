@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Give three errors a Streamfold `code`, so `isStructuredStreamError` accepts
+  them and callers can switch on the code. Each message now says how to fix
+  it, and no message or `cause` carries argument text.
+  - `WASM_UNAVAILABLE`: the runtime has no `WebAssembly`, as in Node.js
+    started with `--jitless`. Scanner creation, pool `start()`,
+    `prepareStreamfold()`, and `readStructured` threw a plain
+    `Error("Streamfold requires WebAssembly support")`.
+  - `LIVE_SNAPSHOT_MODIFIED`: the next push could not update a live
+    `partialValue` because the caller froze, sealed, or made part of it
+    non-extensible (Immer's auto-freeze and a deep `Object.freeze` both do),
+    or deleted a property still receiving updates. The frozen case threw the
+    engine's `TypeError`, such as `Cannot redefine property: city`, which named
+    the key; the deleted case threw a `TypeError` with no code. Both are still
+    `TypeError`s.
+  - `UNSAFE_KEY`: `createToolInputParser` from `streamfold/vercel-ai` found a
+    `__proto__` key or a `constructor.prototype` path. It is still a
+    `SyntaxError`.
 - Keep a push that leaves a deep document open from running Node out of
   memory. Every patch copied its whole path, so a push's heap grew with its
   values times their depth: on Node 24, 0.19 MiB of numbers nested 128 deep

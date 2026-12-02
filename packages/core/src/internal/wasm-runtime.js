@@ -64,6 +64,15 @@ const compileBlockedError = (error) =>
     "WASM_COMPILE_BLOCKED",
   );
 
+// Nothing was compiled, so unlike WASM_COMPILE_BLOCKED there is no cause.
+const wasmUnavailableError = () =>
+  streamError(
+    new Error(
+      "Streamfold needs WebAssembly, and this runtime does not provide it. Node.js started with `--jitless` has no `WebAssembly`; remove that flag, or run Streamfold in a runtime with WebAssembly support.",
+    ),
+    "WASM_UNAVAILABLE",
+  );
+
 const compileWasmSync = () => {
   const bytes = decodeWasmBytes();
   try {
@@ -75,9 +84,7 @@ const compileWasmSync = () => {
 
 const getRuntime = () => {
   if (runtime !== undefined) return runtime;
-  if (typeof WebAssembly !== "object") {
-    throw new Error("Streamfold requires WebAssembly support");
-  }
+  if (typeof WebAssembly !== "object") throw wasmUnavailableError();
   const module = compiledModule ?? compileWasmSync();
   runtime = {
     wasm: new WebAssembly.Instance(module, {}).exports,
@@ -122,7 +129,7 @@ export const prepareWasm = () => {
     typeof WebAssembly !== "object" ||
     typeof WebAssembly.compile !== "function"
   ) {
-    return Promise.reject(new Error("Streamfold requires WebAssembly support"));
+    return Promise.reject(wasmUnavailableError());
   }
   try {
     const bytes = decodeWasmBytes();

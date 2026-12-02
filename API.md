@@ -23,7 +23,9 @@ Cloudflare Workers and Vercel Edge Functions only run Wasm modules bundled at
 deploy time, and pages whose Content-Security-Policy `script-src` allows neither
 `'wasm-unsafe-eval'` nor `'unsafe-eval'` refuse to compile Wasm. There, scanner creation, `prepareStreamfold()`, and
 `readStructured` fail with
-[`WASM_COMPILE_BLOCKED`](#errors-and-diagnostics).
+[`WASM_COMPILE_BLOCKED`](#errors-and-diagnostics). A runtime with no
+WebAssembly at all, such as Node.js started with `--jitless`, fails them with
+[`WASM_UNAVAILABLE`](#errors-and-diagnostics).
 
 ### Options
 
@@ -176,12 +178,18 @@ enumerable getter, so property reads, spreads, `JSON.stringify`,
 `console.log` show `[Getter/Setter]`. A patch frozen before its first read
 builds an equal array on each read.
 
-Live values are shared with the scanner. Copy them before removing properties
-that may still receive updates. Later patches require existing path segments to
-be own properties: a deleted container or string append target throws
-`TypeError` and ends that stream, without reading or writing inherited values.
+Live values are shared with the scanner, which keeps writing to them in place.
+Copy them before removing properties that may still receive updates, and before
+freezing them: Immer's auto-freeze and a deep `Object.freeze` freeze the live
+value itself. Later patches require existing path segments to be own properties
+and their containers to accept writes. A deleted or replaced container or
+string append target, or a frozen, sealed, or non-extensible container, throws
+a `TypeError` with code `LIVE_SNAPSHOT_MODIFIED` and ends that stream, without
+reading or writing inherited values. The message never names the path, so the
+engine's own `TypeError`, which names the key, is not kept as `cause`.
 This check does not isolate objects or accessors deliberately assigned into a
-live value. Use immutable snapshots when consumers should not mutate values.
+live value. Use immutable snapshots when consumers should not mutate or freeze
+values.
 
 ## Event integrations
 
@@ -1232,8 +1240,10 @@ and [harness-sdk#527](https://github.com/assistant-ui/harness-sdk/pull/527).
 `push` returns a deeply frozen partial JSON value. Earlier values remain stable,
 and each factory invocation owns a separate scanner. The defaults are 16 MiB
 of UTF-8 input and 128 nesting levels, and both limits follow the
-[option rules](#options). Malformed JSON, exceeded limits, and unsafe
-`__proto__` or `constructor.prototype` paths throw. Raw surrogate pairs split
+[option rules](#options). Malformed JSON and exceeded limits throw their parser
+codes. An unsafe `__proto__` or `constructor.prototype` path throws a
+`SyntaxError` with code `UNSAFE_KEY` and disposes the parser; the message names
+the rule, not the path or its value. Raw surrogate pairs split
 across deltas become visible once both halves arrive; escaped lone surrogates
 remain lossless. These are Streamfold's partial-value semantics.
 
@@ -1279,9 +1289,12 @@ Error codes include `UNEXPECTED_TOKEN`, `MISMATCHED_CLOSING`, `TRAILING_DATA`,
 `EMPTY_INPUT`, `INCOMPLETE_JSON`, `INVALID_JSON`, `PARSER_ERROR`,
 `MAX_BYTES_EXCEEDED`, `MAX_DEPTH_EXCEEDED`, `MAX_ACTIVE_STREAMS_EXCEEDED`,
 `DUPLICATE_STREAM`, `UNKNOWN_STREAM`, `STREAM_DISPOSED`, `INVALID_CHUNK`,
-`INVALID_OPTIONS`, `INTEGRATION_ERROR`, `WASM_OUT_OF_MEMORY`, `WASM_TRAP`, and
-`WASM_COMPILE_BLOCKED`.
-Frozen upstream errors
+`INVALID_OPTIONS`, `LIVE_SNAPSHOT_MODIFIED`, `UNSAFE_KEY`, `INTEGRATION_ERROR`,
+`WASM_OUT_OF_MEMORY`, `WASM_TRAP`, `WASM_COMPILE_BLOCKED`, and
+`WASM_UNAVAILABLE`.
+[`LIVE_SNAPSHOT_MODIFIED`](#stream-state) and
+[`UNSAFE_KEY`](#embedded-tool-input-parser) are described with the APIs that
+throw them. Frozen upstream errors
 are rethrown unchanged if metadata cannot be attached.
 
 `WASM_OUT_OF_MEMORY` means a stream needed more of the Wasm memory that every
@@ -1309,6 +1322,12 @@ from `new WebAssembly.Module()` or `WebAssembly.compile()`, usually a
 it with this code instead of `INTEGRATION_ERROR`. Nothing is cached, so each
 attempt compiles again. Parse in Node.js instead of an edge isolate, or add
 `'wasm-unsafe-eval'` to the page's `script-src`.
+
+`WASM_UNAVAILABLE` means the runtime has no `WebAssembly` at all, so nothing
+was compiled and the error has no `cause`. Node.js started with `--jitless` is
+one such runtime. It is a plain `Error`, thrown and reported from the same
+places as `WASM_COMPILE_BLOCKED`, and nothing is cached. Remove `--jitless`, or
+run Streamfold in a runtime with WebAssembly support.
 
 `onDiagnostic` is optional; nothing is logged by default. Diagnostics include
 `code`, `message`, `adapter`, and relevant event/call context:
