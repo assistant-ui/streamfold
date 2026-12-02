@@ -81,14 +81,27 @@ shrinks. Releasing a buffer returns it to the instance's allocator for other
 scanners to reuse; it does not return memory to the process. The memory a
 process holds is the largest amount its scanners ever needed at once. Patches
 are built in batches of about 64 KiB, so one push of a whole document does not
-hold all of its patches at once. After a push, a scanner keeps at most 64 KiB
-of input capacity, and patch capacity beyond 64 KiB is released on its next
-`push()` or `finish()`. A push still needs its whole input as UTF-8, plus the
-full text of any string value in it, which the parser encodes as one UTF-16
-patch. A whole-document push still reports one root `set` however many batches
-it takes. For example, on Node 24, one push of a 4 MB array of 2,000,000
-numbers grows Wasm memory by about 4 MiB, and one push of a 4 MB string grows
-it by about 23 MiB.
+hold all of its patches at once. When a push returns, a scanner keeps at most
+64 KiB each of input, patch, and string buffers. A push still needs its whole
+input as UTF-8, plus the full text of any string value in it, which the parser
+copies, decodes to UTF-16, and writes as one UTF-16 patch. A whole-document
+push still reports one root `set` however many batches it takes. For example,
+on Node 24, one push of a 4 MB array of 2,000,000 numbers grows Wasm memory by
+about 4 MiB, and one push of a 4 MB string grows it by about 23 MiB.
+
+That memory is one budget for every scanner and pool in the process: at most
+4 GiB, the wasm32 limit, or less where the runtime caps Wasm memory. Between
+pushes, an open scanner keeps the keys of its open objects, the key it is
+reading, and the digits of an unfinished number: about 2 bytes per key
+character and 1 per digit. It doesn't keep the text of an open string, which
+its patches already returned. A push briefly needs more, and other scanners
+reuse that memory afterward: on Node 24, a scanner fed `{"a":"` and then nearly
+16 MiB of string text grows Wasm memory by 96 MiB, and eleven more open
+scanners fed the same keep it at 97 MiB. With the default limits, 256 streams
+each reading a 16 MiB key would need 8 GiB. When memory runs out, the call
+that needed it throws `WASM_OUT_OF_MEMORY`; that stream stops, and every other
+stream continues. Lower `maxBytes` or `maxActiveStreams` to stay within the
+budget.
 
 Chunks contain Unicode text and are encoded as UTF-8. Valid surrogate pairs
 can span pushes; raw unpaired UTF-16 code units throw `INVALID_CHUNK` rather
@@ -1254,9 +1267,18 @@ Error codes include `UNEXPECTED_TOKEN`, `MISMATCHED_CLOSING`, `TRAILING_DATA`,
 `EMPTY_INPUT`, `INCOMPLETE_JSON`, `INVALID_JSON`, `PARSER_ERROR`,
 `MAX_BYTES_EXCEEDED`, `MAX_DEPTH_EXCEEDED`, `MAX_ACTIVE_STREAMS_EXCEEDED`,
 `DUPLICATE_STREAM`, `UNKNOWN_STREAM`, `STREAM_DISPOSED`, `INVALID_CHUNK`,
-`INVALID_OPTIONS`, `INTEGRATION_ERROR`, `WASM_TRAP`, and `WASM_COMPILE_BLOCKED`.
+`INVALID_OPTIONS`, `INTEGRATION_ERROR`, `WASM_OUT_OF_MEMORY`, `WASM_TRAP`, and
+`WASM_COMPILE_BLOCKED`.
 Frozen upstream errors
 are rethrown unchanged if metadata cannot be attached.
+
+`WASM_OUT_OF_MEMORY` means a stream needed more of the Wasm memory that every
+stream in the process shares than was left (see
+[`IncrementalJsonScanner`](#incrementaljsonscanner)). It is a `RangeError`
+with the stream's `byteOffset`; scanner creation and pool `start()` report
+offset `0`. Only that stream stops, as with any parser error, and other
+streams continue. Finish, abort, or dispose streams you no longer need, or
+lower `maxBytes` or `maxActiveStreams`.
 
 `WASM_TRAP` means the Rust parser crashed inside WebAssembly. It is a plain
 `Error` whose `cause` is the original `WebAssembly.RuntimeError`. Streamfold

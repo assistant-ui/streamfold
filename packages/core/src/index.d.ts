@@ -98,6 +98,7 @@ export type StructuredStreamErrorCode =
   | "INVALID_CHUNK"
   | "INVALID_OPTIONS"
   | "INTEGRATION_ERROR"
+  | "WASM_OUT_OF_MEMORY"
   | "WASM_TRAP"
   | "WASM_COMPILE_BLOCKED";
 
