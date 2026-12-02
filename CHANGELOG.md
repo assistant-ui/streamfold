@@ -181,7 +181,7 @@
   DeepSeek, Moonshot/Kimi, Azure OpenAI, and Azure AI Inference work with
   `openAIChatCompletions`; SGLang, vLLM's `pythonic` parser, Qwen's `id: ""`
   chunks, Qwen-Omni's `arguments: null`, and LM Studio's `id: null` chunks
-  need the next release. `@anthropic-ai/bedrock-sdk` and
+  need 0.1.22. `@anthropic-ai/bedrock-sdk` and
   `@anthropic-ai/vertex-sdk` work with `anthropic`. Workers AI through an AI
   SDK provider, and Pydantic AI, work with `vercelAI`; node-llama-cpp works
   through `defineAdapter`. Also document the
