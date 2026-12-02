@@ -97,9 +97,13 @@ export type StructuredStreamErrorCode =
   | "STREAM_DISPOSED"
   | "INVALID_CHUNK"
   | "INVALID_OPTIONS"
+  | "LIVE_SNAPSHOT_MODIFIED"
+  | "UNSAFE_KEY"
   | "INTEGRATION_ERROR"
+  | "WASM_OUT_OF_MEMORY"
   | "WASM_TRAP"
-  | "WASM_COMPILE_BLOCKED";
+  | "WASM_COMPILE_BLOCKED"
+  | "WASM_UNAVAILABLE";
 
 /** Metadata on the original SyntaxError, RangeError, TypeError, or Error. */
 export interface StructuredStreamError extends Error {
@@ -118,7 +122,11 @@ export function isStructuredStreamError(
 ): error is StructuredStreamError;
 
 export interface StructuredStreamDiagnostic {
-  readonly code: "NO_TOOL_EVENTS" | "UNMATCHED_TOOL_EVENT" | "STREAM_ERROR";
+  readonly code:
+    | "NO_TOOL_EVENTS"
+    | "UNMATCHED_TOOL_EVENT"
+    | "SKIPPED_TOOL_CALL"
+    | "STREAM_ERROR";
   readonly message: string;
   readonly adapter: string;
   readonly eventType?: string;
@@ -202,7 +210,10 @@ export interface ReadStructuredIntegrationOptions<Event, Id = string>
   readonly limits?: StructuredStreamPoolOptions | undefined;
 }
 
-/** Consume decoded events, finalizing at EOF and disposing on every exit. */
+/**
+ * Consume decoded events, finalizing at EOF and disposing on every exit.
+ * The first `next()` rejects with one `INVALID_OPTIONS` error listing every invalid argument.
+ */
 export function readStructured<Event, Id = string>(
   events: AsyncIterable<Event> | Iterable<Event> | ReadableStream<Event>,
   options:

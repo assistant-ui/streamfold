@@ -90,6 +90,43 @@ test("a push that leaves the root open keeps per-value patches across batches", 
   assert.ok(grown < 16 * MiB, `Wasm memory grew by ${grown} bytes for a 2 MB open push`);
 });
 
+test("a push that leaves a deep document open holds each path prefix once", () => {
+  // Each change used to copy its whole path, so values nested 128 deep
+  // retained about seven times the heap of the same values at depth 1, and a
+  // 1.9 MiB push ran out of a 512 MiB heap. The deep push is compared with the
+  // shallow one in the same process, so the bound does not depend on the engine.
+  const output = execFileSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", `
+    import { createStructuredStream } from ${JSON.stringify(indexUrl)};
+    const values = 10_000;
+    const retained = (depth, snapshots) => {
+      const stream = createStructuredStream({ snapshots });
+      const text = "[".repeat(depth) + "1,".repeat(values);
+      gc();
+      gc();
+      const before = process.memoryUsage().heapUsed;
+      const update = stream.push(text);
+      gc();
+      gc();
+      const after = process.memoryUsage().heapUsed;
+      if (update.changes.length !== depth + values * 2) throw new Error("unexpected changes");
+      stream.dispose();
+      return after - before;
+    };
+    console.log(JSON.stringify({
+      shallow: retained(1, "live"),
+      live: retained(128, "live"),
+      immutable: retained(128, "immutable"),
+    }));
+  `], { encoding: "utf8", timeout: 60_000 });
+  const { shallow, live, immutable } = JSON.parse(output);
+  for (const [mode, deep] of Object.entries({ live, immutable })) {
+    assert.ok(
+      deep < shallow * 1.5,
+      `a ${mode} push nested 128 deep retained ${deep} bytes, against ${shallow} at depth 1`,
+    );
+  }
+});
+
 test("unsafe keys after many patch batches are still rejected in a whole-document push", () => {
   const padding = Array.from({ length: 50_000 }, (_, i) => i % 10).join(",");
   for (const tail of ['{"__proto__":{"polluted":true}}', '{"constructor":{"prototype":{"polluted":true}}}']) {
@@ -127,6 +164,25 @@ test("one long string push sizes its input from UTF-8 and appends once", () => {
     stream.dispose();
   `);
   assert.ok(grown < 28 * MiB, `Wasm memory grew by ${grown} bytes for a 4 MB string`);
+});
+
+test("unfinished streams keep none of a long string push's buffers", () => {
+  // A push of string text holds a UTF-8 copy, the UTF-16 text, and a UTF-16
+  // patch. Before these were released, each unfinished stream here kept about
+  // 6 MiB, so eight grew Wasm memory by about 54 MiB instead of 12 MiB.
+  const grown = measureGrowth(`
+    const text = "x".repeat(2_000_000);
+    const pool = createStructuredStreamPool();
+    for (let id = 0; id < 8; id++) {
+      pool.start(id, '{"a":"');
+      const update = pool.push(id, text);
+      assert.deepEqual(update.changes, [{ op: "append", path: ["a"], value: text }]);
+      assert.deepEqual(pool.push(id, "y").changes, [{ op: "append", path: ["a"], value: "y" }]);
+    }
+    assert.equal(pool.size, 8);
+    assert.deepEqual(pool.finish(7, '{"a":"' + text + 'y"}').value, { a: text + "y" });
+  `);
+  assert.ok(grown < 24 * MiB, `Wasm memory grew by ${grown} bytes for eight 2 MB strings`);
 });
 
 test("non-ASCII whole-document pushes keep their values and byte counts", () => {

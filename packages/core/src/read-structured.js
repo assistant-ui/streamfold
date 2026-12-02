@@ -1,24 +1,59 @@
 import { createStructuredStreamPool } from "./index.js";
-import { streamError } from "./internal/errors.js";
-import { assertOptionsObject } from "./internal/options.js";
-import { abortableSource } from "./internal/abortable-source.js";
+import {
+  collectStreamLimitIssues,
+  describe,
+  invalidOptions,
+  isOptionsObject,
+} from "./internal/options.js";
+import { abortableSource, sourceIssue } from "./internal/abortable-source.js";
 import { clearCompletionHistory, disposeIntegration } from "./internal/integration.js";
 
-export async function* readStructured(
-  events,
-  { adapter, integration, limits, onDiagnostic, signal },
-) {
+// Structural, so signals from another realm work; these are the members the reader uses.
+const isAbortSignal = (signal) =>
+  typeof signal === "object" &&
+  signal !== null &&
+  typeof signal.aborted === "boolean" &&
+  typeof signal.throwIfAborted === "function" &&
+  typeof signal.addEventListener === "function" &&
+  typeof signal.removeEventListener === "function";
+
+export async function* readStructured(events, options) {
+  // Report every problem in one error before creating a session. Objects are
+  // checked as sources when acquired, so their accessors are read only once.
+  const issues = [];
+  const type = typeof events;
+  if (events === null || (type !== "object" && type !== "function" && type !== "string")) {
+    issues.push(sourceIssue(events));
+  }
+  if (!isOptionsObject(options)) {
+    issues.push({
+      message: `\`readStructured\` options must be an object with an \`adapter\` or \`integration\` factory (received ${describe(options)})`,
+      range: false,
+    });
+    throw invalidOptions(issues);
+  }
+  const { adapter, integration, limits, onDiagnostic, signal } = options;
   if (
     (adapter === undefined) === (integration === undefined) ||
     (adapter !== undefined && typeof adapter !== "function") ||
     (integration !== undefined && typeof integration !== "function")
   ) {
-    throw streamError(
-      new TypeError("Choose exactly one adapter or integration factory"),
-      "INVALID_OPTIONS",
-    );
+    issues.push({ message: "Choose exactly one adapter or integration factory", range: false });
   }
-  assertOptionsObject(limits, "limits");
+  collectStreamLimitIssues(issues, limits, "limits", true);
+  if (onDiagnostic !== undefined && typeof onDiagnostic !== "function") {
+    issues.push({
+      message: `\`onDiagnostic\` must be a function or undefined (received ${describe(onDiagnostic)})`,
+      range: false,
+    });
+  }
+  if (signal !== undefined && !isAbortSignal(signal)) {
+    issues.push({
+      message: `\`signal\` must be an AbortSignal, such as an AbortController's \`controller.signal\`, or undefined (received ${describe(signal)})`,
+      range: false,
+    });
+  }
+  if (issues.length > 0) throw invalidOptions(issues);
   let pool;
   let stream;
   let source;

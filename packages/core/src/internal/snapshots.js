@@ -1,3 +1,5 @@
+import { pathOf } from "./patch-paths.js";
+
 const setOwn = (target, key, value, exists) => {
   if (exists) {
     target[key] = value;
@@ -57,7 +59,8 @@ export const applyImmutableChanges = (previous, changes) => {
         ? cloneJsonValue(change.value, (value) => owned.add(value))
         : change.value;
     };
-    if (change.path.length === 0) {
+    const path = pathOf(change);
+    if (path.length === 0) {
       next = replacement(next);
       continue;
     }
@@ -65,15 +68,15 @@ export const applyImmutableChanges = (previous, changes) => {
     // Copy each changed container once per batch, even for many array appends.
     next = copy(next);
     let target = next;
-    for (let index = 0; index < change.path.length - 1; index++) {
-      const key = change.path[index];
+    for (let index = 0; index < path.length - 1; index++) {
+      const key = path[index];
       const exists = Object.hasOwn(target, key);
       const current = exists ? target[key] : undefined;
       const child = copy(current);
       if (child !== current) setOwn(target, key, child, exists);
       target = child;
     }
-    const key = change.path.at(-1);
+    const key = path.at(-1);
     const exists = Object.hasOwn(target, key);
     setOwn(target, key, replacement(exists ? target[key] : undefined), exists);
   }

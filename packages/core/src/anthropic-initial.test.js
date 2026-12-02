@@ -20,6 +20,7 @@ const delta = (partial_json) => ({
   delta: { type: "input_json_delta", partial_json },
 });
 const stop = { type: "content_block_stop", index: 0 };
+const movedOn = { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null } };
 
 test("Anthropic retains initial arguments at block stop", () => {
   const input = JSON.parse('{"city":"Paris","__proto__":{"safe":true}}');
@@ -103,8 +104,10 @@ test("Anthropic initial arguments respect limits and never mask invalid deltas",
       assert.throws(
         () => {
           stream.push(delta(text));
-          if (blockStop) stream.push(stop);
-          else stream.finish();
+          if (blockStop) {
+            assert.equal(stream.push(stop), undefined);
+            stream.push(movedOn);
+          } else stream.finish();
         },
         {
           code: blockStop || text !== "" ? code : "INTEGRATION_ERROR",

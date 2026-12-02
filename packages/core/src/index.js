@@ -6,6 +6,7 @@ import {
   readWasmParser,
 } from "./internal/wasm-runtime.js";
 import { applyImmutableChanges, cloneJsonValue } from "./internal/snapshots.js";
+import { pathOf } from "./internal/patch-paths.js";
 import { annotateError, streamError } from "./internal/errors.js";
 import { normalizeStreamLimits } from "./internal/options.js";
 
@@ -121,24 +122,25 @@ export class IncrementalJsonScanner {
     if (this.#immutable)
       this.#value = applyImmutableChanges(this.#value, changes);
     for (const change of changes) {
+      const path = pathOf(change);
       if (change.op === "invalidate") {
-        if (!complete) invalidateField(this.#completion, change.path);
+        if (!complete) invalidateField(this.#completion, path);
         invalidated = true;
       } else if (change.op === "complete") {
-        if (!complete) markFieldComplete(this.#completion, change.path);
+        if (!complete) markFieldComplete(this.#completion, path);
       } else if (change.op === "set") {
-        if (!complete) invalidateField(this.#completion, change.path);
+        if (!complete) invalidateField(this.#completion, path);
         if (this.#immutable) continue;
         this.#value = setAtPath(
           this.#value,
-          change.path,
+          path,
           cloneJsonValue(change.value),
         );
       } else if (!this.#immutable) {
-        const current = getAtPath(this.#value, change.path);
+        const current = getAtPath(this.#value, path);
         this.#value = setAtPath(
           this.#value,
-          change.path,
+          path,
           `${current}${change.value}`,
           true,
         );
@@ -313,13 +315,22 @@ export class StructuredStreamPool {
 export const createStructuredStreamPool = (options) =>
   new StructuredStreamPool(options);
 
+// Messages never name the path: its keys come from the argument text.
+const liveSnapshotError = (message) =>
+  streamError(
+    new TypeError(
+      `${message} Live snapshots are updated in place; change a copy instead, or pass \`snapshots: "immutable"\` for snapshots Streamfold never writes to.`,
+    ),
+    "LIVE_SNAPSHOT_MODIFIED",
+  );
+
 const getAtPath = (root, path, end = path.length) => {
   let current = root;
   for (let index = 0; index < end; index++) {
     const segment = path[index];
     if (current == null || !Object.hasOwn(current, segment)) {
-      throw new TypeError(
-        "Live snapshot path requires an own property; do not delete properties from `partialValue` while they are still receiving updates.",
+      throw liveSnapshotError(
+        "Streamfold could not update `partialValue`: a property it was still updating was deleted or replaced.",
       );
     }
     current = current[segment];
@@ -332,19 +343,28 @@ const setAtPath = (root, path, value, append = false) => {
 
   const target = getAtPath(root, path, path.length - 1);
   const key = path.at(-1);
-  if (append) {
-    const descriptor = Object.getOwnPropertyDescriptor(target, key);
-    if (descriptor?.writable && descriptor.enumerable && descriptor.configurable) {
-      target[key] = value;
-      return root;
+  try {
+    if (append) {
+      const descriptor = Object.getOwnPropertyDescriptor(target, key);
+      if (descriptor?.writable && descriptor.enumerable && descriptor.configurable) {
+        target[key] = value;
+        return root;
+      }
     }
+    Object.defineProperty(target, key, {
+      configurable: true,
+      enumerable: true,
+      value,
+      writable: true,
+    });
+  } catch (error) {
+    // The engine's TypeError names the key, so it is not kept as the cause.
+    // Other errors come from accessors or proxies the caller assigned.
+    if (!(error instanceof TypeError)) throw error;
+    throw liveSnapshotError(
+      "Streamfold could not update `partialValue`: part of it was frozen, sealed, or made non-extensible, as Immer's auto-freeze and a deep `Object.freeze` do.",
+    );
   }
-  Object.defineProperty(target, key, {
-    configurable: true,
-    enumerable: true,
-    value,
-    writable: true,
-  });
   return root;
 };
 

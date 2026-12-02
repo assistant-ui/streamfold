@@ -131,6 +131,11 @@ export const createIntegration = (
     has: (id) => pool.has(id),
     complete,
     unmatched,
+    // A recognized call the adapter cannot parse still counts as a tool event.
+    skipped(message, id) {
+      matched = true;
+      diagnose({ code: "SKIPPED_TOOL_CALL", message, id });
+    },
   };
 
   const fail = (error) => {

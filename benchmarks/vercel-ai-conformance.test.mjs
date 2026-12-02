@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { streamText, tool } from "ai";
+import { DefaultChatTransport, streamText, tool } from "ai";
 import { MockLanguageModelV4, simulateReadableStream } from "ai/test";
 import { z } from "zod";
 import { readStructured } from "../packages/core/src/index.js";
@@ -280,6 +280,103 @@ for (const format of ["full", "ui"]) {
         return true;
       });
       assert.deepEqual(completed, []);
+    });
+  }
+}
+
+// OpenAI custom (free-form) tools stream raw text deltas marked
+// `inputEncoding: "text"`; the provider's final input is a JSON string.
+const patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch";
+const textEncodedToolCalls = ({ final = patch, cutOff = false } = {}) => {
+  const usage = {
+    inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: 1, text: 1, reasoning: 0 },
+  };
+  const call = (id, toolName, text, input = text, closed = true) => [
+    { type: "tool-input-start", id, toolName, ...(toolName === "apply_patch" ? { inputEncoding: "text" } : {}) },
+    { type: "tool-input-delta", id, delta: text.slice(0, 9) },
+    { type: "tool-input-delta", id, delta: text.slice(9) },
+    ...(closed ? [
+      { type: "tool-input-end", id },
+      { type: "tool-call", toolCallId: id, toolName, input },
+    ] : []),
+  ];
+  const weather = [
+    call("w1", "weather", '{"city":"Paris"}'),
+    call("w2", "weather", '{"city":"Rome"}'),
+  ];
+  const text = call("p1", "apply_patch", patch, JSON.stringify(final), !cutOff);
+  const chunks = [
+    { type: "stream-start", warnings: [] },
+    ...(cutOff ? [...weather[0], ...weather[1], ...text] : [...weather[0], ...text, ...weather[1]]),
+    {
+      type: "finish",
+      finishReason: cutOff ? { unified: "length", raw: "max_output_tokens" } : { unified: "tool-calls", raw: "tool_calls" },
+      usage,
+    },
+  ];
+  return streamText({
+    model: new MockLanguageModelV4({ doStream: {
+      stream: simulateReadableStream({ chunks, initialDelayInMs: null, chunkDelayInMs: null }),
+    } }),
+    prompt: "Add a.txt, then check the weather in Paris and Rome.",
+    tools: {
+      weather: tool({ inputSchema: z.object({ city: z.string() }) }),
+      apply_patch: tool({ inputSchema: z.string().startsWith("*** Begin Patch") }),
+    },
+    onError() {},
+  });
+};
+
+const textEncodedSources = {
+  full: (result) => result.fullStream,
+  ui: (result) => result.toUIMessageStream(),
+  // useChat's transport: SSE response, parsed and validated into UI message chunks.
+  transport: (result) => new DefaultChatTransport({
+    fetch: async () => result.toUIMessageStreamResponse(),
+  }).sendMessages({
+    trigger: "submit-message",
+    chatId: "chat-1",
+    messageId: undefined,
+    messages: [],
+    abortSignal: undefined,
+  }),
+};
+
+for (const [format, toSource] of Object.entries(textEncodedSources)) {
+  for (const [kind, options] of [
+    ["valid", {}],
+    ["invalid", { final: "not a patch" }],
+    ["cut-off", { cutOff: true }],
+  ]) {
+    test(`${format} SDK streams skip ${kind} text-encoded tool input and keep reading JSON calls`, async () => {
+      const seen = [];
+      const events = (async function* () {
+        for await (const event of await toSource(textEncodedToolCalls(options))) {
+          if (event.type === "tool-input-start" && event.inputEncoding === "text") seen.push(event.type);
+          if (event.toolCallId === "p1" && (event.type === "tool-input-error" || event.invalid === true)) seen.push("invalid");
+          yield event;
+        }
+      })();
+      const diagnostics = [];
+      const updates = [];
+      for await (const update of readStructured(events, {
+        integration: vercelAI,
+        onDiagnostic: (value) => diagnostics.push(value),
+      })) {
+        updates.push([update.type, update.id, update.type === "complete" ? update.value : undefined]);
+      }
+      // The SDK really sent the encoding (and, for invalid input, rejected the call).
+      assert.deepEqual(seen, kind === "invalid" ? ["tool-input-start", "invalid"] : ["tool-input-start"]);
+      assert.deepEqual(updates.filter(([, id]) => id === "p1"), []);
+      assert.ok(updates.some(([type, id]) => type === "update" && id === "w2"));
+      assert.deepEqual(updates.filter(([type]) => type === "complete"), [
+        ["complete", "w1", { city: "Paris" }],
+        ["complete", "w2", { city: "Rome" }],
+      ]);
+      assert.deepEqual(diagnostics.map(({ code, id, adapter, eventType }) => ({ code, id, adapter, eventType })), [
+        { code: "SKIPPED_TOOL_CALL", id: "p1", adapter: "vercel-ai", eventType: "tool-input-start" },
+      ]);
     });
   }
 }

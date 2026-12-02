@@ -1,11 +1,21 @@
+import { describe, invalidOptions } from "./options.js";
+
+export const sourceIssue = (events) => ({
+  message: `\`events\` must be an async iterable, an iterable, or a ReadableStream of decoded events, such as an SDK stream or an array (received ${describe(events)})`,
+  range: false,
+});
+
 export function abortableSource(events, signal, onAbort) {
   const getReader = events?.getReader;
   const reader = typeof getReader === "function" ? Reflect.apply(getReader, events, []) : undefined;
   const asyncFactory = reader === undefined ? events[Symbol.asyncIterator] : undefined;
   const synchronous = reader === undefined && asyncFactory == null;
-  const iterator = reader === undefined
-    ? Reflect.apply(asyncFactory ?? events[Symbol.iterator], events, [])
-    : undefined;
+  const factory = reader === undefined ? asyncFactory ?? events[Symbol.iterator] : undefined;
+  // Checked here rather than up front so each method is still looked up once.
+  if (reader === undefined && typeof factory !== "function") {
+    throw invalidOptions([sourceIssue(events)]);
+  }
+  const iterator = reader === undefined ? Reflect.apply(factory, events, []) : undefined;
   const nextMethod = reader === undefined ? iterator.next : undefined;
   const read = async () => {
     signal?.throwIfAborted();

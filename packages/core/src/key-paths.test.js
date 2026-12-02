@@ -58,6 +58,75 @@ test("a long key above deep nesting keeps Wasm memory proportional to the input"
   assert.ok(grown < limit, `Wasm memory grew by ${grown} bytes for a 4 MB input`);
 });
 
+test("deep patch paths read like copied arrays", () => {
+  // Paths deeper than eight segments share their prefix between changes and
+  // are built when read, so this checks every way a caller can observe one.
+  const depth = 12;
+  const zeros = (length) => Array(length).fill(0);
+  const inner = zeros(depth - 1);
+  const expected = [
+    ...Array.from({ length: depth }, (_, index) => ({
+      op: "set",
+      path: zeros(index),
+      value: [],
+    })),
+    { op: "set", path: [...inner, 0], value: 1 },
+    { op: "complete", path: [...inner, 0] },
+    { op: "set", path: [...inner, 1], value: {} },
+    { op: "set", path: [...inner, 1, "k"], value: "" },
+    { op: "append", path: [...inner, 1, "k"], value: "vw" },
+    { op: "complete", path: [...inner, 1, "k"] },
+    { op: "complete", path: [...inner, 1] },
+    { op: "set", path: [...inner, 2], value: 2 },
+  ];
+  const text = "[".repeat(depth) + '1,{"k":"vw"},2';
+  const read = () => {
+    const stream = createStructuredStream();
+    const { changes } = stream.push(text);
+    return { stream, changes };
+  };
+
+  for (const snapshots of ["live", "immutable"]) {
+    const stream = createStructuredStream({ snapshots });
+    const { changes } = stream.push(text);
+    assert.deepStrictEqual(changes, expected);
+    assert.equal(stream.getFieldState([...inner, 1]), "complete");
+    assert.equal(stream.getFieldState([...inner, 2]), "partial");
+    stream.dispose();
+  }
+
+  const { changes: fresh } = read();
+  assert.equal(JSON.stringify(fresh), JSON.stringify(expected));
+  assert.deepStrictEqual(structuredClone(read().changes), expected);
+  assert.deepStrictEqual(read().changes.map((change) => ({ ...change })), expected);
+  assert.deepStrictEqual(Object.keys(fresh[depth + 1]), ["op", "path"]);
+
+  const frozen = read().changes.map((change) => Object.freeze(change));
+  assert.deepStrictEqual(frozen, expected);
+
+  const { stream, changes } = read();
+  for (const change of changes) {
+    const path = change.path;
+    assert.equal(change.path, path);
+    path.splice(0, Infinity, "mutated");
+  }
+  assert.ok(changes.every(({ path }) => path.length === 1 && path[0] === "mutated"));
+  changes[0].path = ["assigned"];
+  assert.deepStrictEqual(changes[0].path, ["assigned"]);
+  assert.deepStrictEqual(stream.push("]".repeat(depth)).changes, [
+    { op: "complete", path: [...inner, 2] },
+    ...Array.from({ length: depth }, (_, index) => ({
+      op: "complete",
+      path: zeros(depth - 1 - index),
+    })),
+  ]);
+  assert.deepStrictEqual(
+    stream.finish().partialValue,
+    zeros(depth - 1).reduce((value) => [value], [1, { k: "vw" }, 2]),
+  );
+  stream.dispose();
+});
+
 test("patch paths stay complete across pushes and independent of caller mutation", () => {
   const long = "k".repeat(300) + "é";
   const text = JSON.stringify({ [long]: [1, { [long]: "ab", n: null }], z: true });
