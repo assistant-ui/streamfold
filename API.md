@@ -23,7 +23,9 @@ Cloudflare Workers and Vercel Edge Functions only run Wasm modules bundled at
 deploy time, and pages whose Content-Security-Policy `script-src` allows neither
 `'wasm-unsafe-eval'` nor `'unsafe-eval'` refuse to compile Wasm. There, scanner creation, `prepareStreamfold()`, and
 `readStructured` fail with
-[`WASM_COMPILE_BLOCKED`](#errors-and-diagnostics).
+[`WASM_COMPILE_BLOCKED`](#errors-and-diagnostics). A runtime with no
+WebAssembly at all, such as Node.js started with `--jitless`, fails them with
+[`WASM_UNAVAILABLE`](#errors-and-diagnostics).
 
 ### Options
 
@@ -57,7 +59,9 @@ value of the wrong type such as `"1024"`, `true`, `null`, or `{}`, and a
 `TypeError` otherwise. Options must be an object or `undefined`; `null` and
 other values fail the same way. Scanners check `maxBytes`, `maxDepth`, and
 `snapshots`; pools and adapters also check `maxActiveStreams`. Other keys are
-ignored, because adapter options also carry `onDiagnostic`.
+ignored, because adapter options also carry `onDiagnostic`. `readStructured`
+reports `limits` problems in the same error as its other argument problems; see
+[Managed consumption](#managed-consumption).
 
 ## `IncrementalJsonScanner`
 
@@ -81,14 +85,27 @@ shrinks. Releasing a buffer returns it to the instance's allocator for other
 scanners to reuse; it does not return memory to the process. The memory a
 process holds is the largest amount its scanners ever needed at once. Patches
 are built in batches of about 64 KiB, so one push of a whole document does not
-hold all of its patches at once. After a push, a scanner keeps at most 64 KiB
-of input capacity, and patch capacity beyond 64 KiB is released on its next
-`push()` or `finish()`. A push still needs its whole input as UTF-8, plus the
-full text of any string value in it, which the parser encodes as one UTF-16
-patch. A whole-document push still reports one root `set` however many batches
-it takes. For example, on Node 24, one push of a 4 MB array of 2,000,000
-numbers grows Wasm memory by about 4 MiB, and one push of a 4 MB string grows
-it by about 23 MiB.
+hold all of its patches at once. When a push returns, a scanner keeps at most
+64 KiB each of input, patch, and string buffers. A push still needs its whole
+input as UTF-8, plus the full text of any string value in it, which the parser
+copies, decodes to UTF-16, and writes as one UTF-16 patch. A whole-document
+push still reports one root `set` however many batches it takes. For example,
+on Node 24, one push of a 4 MB array of 2,000,000 numbers grows Wasm memory by
+about 4 MiB, and one push of a 4 MB string grows it by about 23 MiB.
+
+That memory is one budget for every scanner and pool in the process: at most
+4 GiB, the wasm32 limit, or less where the runtime caps Wasm memory. Between
+pushes, an open scanner keeps the keys of its open objects, the key it is
+reading, and the digits of an unfinished number: about 2 bytes per key
+character and 1 per digit. It doesn't keep the text of an open string, which
+its patches already returned. A push briefly needs more, and other scanners
+reuse that memory afterward: on Node 24, a scanner fed `{"a":"` and then nearly
+16 MiB of string text grows Wasm memory by 96 MiB, and eleven more open
+scanners fed the same keep it at 97 MiB. With the default limits, 256 streams
+each reading a 16 MiB key would need 8 GiB. When memory runs out, the call
+that needed it throws `WASM_OUT_OF_MEMORY`; that stream stops, and every other
+stream continues. Lower `maxBytes` or `maxActiveStreams` to stay within the
+budget.
 
 Chunks contain Unicode text and are encoded as UTF-8. Valid surrogate pairs
 can span pushes; raw unpaired UTF-16 code units throw `INVALID_CHUNK` rather
@@ -151,12 +168,30 @@ copy: changing it does not change `partialValue`. Pushes that leave the root
 open, or close a root opened by an earlier push, still report one patch per
 value, so their patch count grows with the values in that push.
 
-Live values are shared with the scanner. Copy them before removing properties
-that may still receive updates. Later patches require existing path segments to
-be own properties: a deleted container or string append target throws
-`TypeError` and ends that stream, without reading or writing inherited values.
+A path up to eight segments deep is copied into each patch. A deeper path is
+shared: patches under the same prefix hold it once, and each patch builds its
+own array the first time `path` is read, then returns that same array. A push's
+memory therefore grows with its values, not its values times their depth. On
+Node 24, one push of 100,000 numbers nested 128 deep, left open, retains about
+30 MiB, the same as at depth 1; before, it retained about 226 MiB. Reading
+every `path` of such a push still builds every array. A deep `path` is an own,
+enumerable getter, so property reads, spreads, `JSON.stringify`,
+`structuredClone`, and deep equality see a plain array, but `util.inspect` and
+`console.log` show `[Getter/Setter]`. A patch frozen before its first read
+builds an equal array on each read.
+
+Live values are shared with the scanner, which keeps writing to them in place.
+Copy them before removing properties that may still receive updates, and before
+freezing them: Immer's auto-freeze and a deep `Object.freeze` freeze the live
+value itself. Later patches require existing path segments to be own properties
+and their containers to accept writes. A deleted or replaced container or
+string append target, or a frozen, sealed, or non-extensible container, throws
+a `TypeError` with code `LIVE_SNAPSHOT_MODIFIED` and ends that stream, without
+reading or writing inherited values. The message never names the path, so the
+engine's own `TypeError`, which names the key, is not kept as `cause`.
 This check does not isolate objects or accessors deliberately assigned into a
-live value. Use immutable snapshots when consumers should not mutate values.
+live value. Use immutable snapshots when consumers should not mutate or freeze
+values.
 
 ## Event integrations
 
@@ -357,6 +392,23 @@ The source can be a synchronous iterable, an async iterable from an SDK, or a
 native async iteration is unavailable. Streamfold does not decode
 HTTP bytes or SSE frames and does not start network requests.
 
+`readStructured` checks its arguments before it creates a session or reads the
+source. The first `next()` rejects with one `INVALID_OPTIONS` error that names
+every problem: options that aren't an object, anything but exactly one
+`adapter` or `integration` factory, invalid [`limits`](#options), an
+`onDiagnostic` that isn't a function, a `signal` that isn't an `AbortSignal`,
+and `events` that is `null`, `undefined`, or a primitive other than a string.
+Explicit `null` is invalid for `signal` and `onDiagnostic`; omit them or pass
+`undefined`. A signal is checked by the members the reader uses (`aborted`,
+`throwIfAborted`, `addEventListener`, `removeEventListener`), so signals from
+another realm work. The error is a `RangeError` only when every problem is a
+numeric limit, and a `TypeError` otherwise.
+
+An object source with no callable `getReader`, `Symbol.asyncIterator`, or
+`Symbol.iterator` fails with the same code when the read acquires it, after the
+pre-abort check below, so each method is still looked up once. The session
+created for that read is disposed.
+
 For iterables, `readStructured` invokes the selected iterator factory with the
 source as `this` and no arguments. As in native `for await`, the factory must
 be callable, and its own `call` property is never read.
@@ -462,6 +514,25 @@ Workers AI through an AI SDK provider, and Pydantic AI, with `vercelAI`; and
 node-llama-cpp through `defineAdapter`. [INTEGRATIONS.md](INTEGRATIONS.md#compatible-sdks-and-servers)
 lists them with their current limits.
 
+Each factory checks its arguments when called, before any event arrives.
+`pool` must be a `StructuredStreamPool` or `undefined`; a pool is recognized by
+its methods, so one from another copy of Streamfold works. `options` must be an
+object or `undefined`, and `onDiagnostic` a function or `undefined`. Limits
+belong to the pool, not to `options`. Anything else throws one `INVALID_OPTIONS`
+`TypeError` that lists every problem and sets `adapter`:
+
+```ts
+anthropic({ maxBytes: 1024 });
+// TypeError: `anthropic` takes a StructuredStreamPool or undefined as its first
+// argument (received an object); pass limits to `createStructuredStreamPool(limits)`,
+// or as `limits` to `readStructured`, and options as the second argument:
+// `anthropic(createStructuredStreamPool(limits), { onDiagnostic })`
+
+anthropic(createStructuredStreamPool({ maxBytes: 1024 }), { onDiagnostic });
+```
+
+Other option keys are ignored, as they are for pools and scanners.
+
 The Pi integration accepts native `AssistantMessageEvent` streams. It reads
 the call ID at `partial.content[contentIndex]` on `toolcall_start` and routes
 each `toolcall_delta` to that call. If a provider supplies the ID late, the
@@ -498,6 +569,37 @@ and `client.beta.messages.create({ ..., stream: true })` directly. Text, thinkin
 and other non-tool SDK events can remain in the stream and are ignored.
 It collects `tool_use`, `server_tool_use`, and beta `mcp_tool_use` arguments;
 MCP tool-result blocks remain execution outcomes and are ignored.
+
+A call completes when the stream moves on from it, not at its own
+`content_block_stop`: at the next `content_block_start` of any block except
+`fallback`, at the `message_delta` that ends the message, or when the source
+ends. A refusal closes the block it cuts off too, so only the next event shows
+whether a closed call is whole. The eager tool runner in `@anthropic-ai/sdk`
+1.14.0 waits the same way. This is unreleased; Streamfold 0.1.21 completes a
+call at its `content_block_stop`, one event earlier. A server or MCP tool call
+completes when its result block starts.
+
+With server-side `fallbacks` or the SDK's `betaRefusalFallbackMiddleware`, a
+model that refuses mid-reply hands over at a `fallback` content block, and the
+fallback model's events follow on the same stream. Anthropic's refusals and
+fallback guide says to leave the `tool_use` blocks before the turn's final
+`fallback` block out when you send the turn back, with no `tool_result` for
+them. A `fallback` block therefore discards every call that is open or waiting
+to complete, including one the middleware closed mid-JSON, and the read
+continues with the fallback model's calls. A discarded call gets no further
+update and no diagnostic, so treat a call without a `complete` update when the
+read ends as abandoned. A call the model moved on from before the refusal has
+already completed and is not retracted; the SDK's eager runner starts it at the
+same point. To leave it out as well, run calls after the message ends and skip
+every `tool_use` before the final `fallback` block.
+
+A `message_delta` with `stop_reason: "refusal"` fails the read with
+`INTEGRATION_ERROR` and aborts pending calls, with the event as `cause`. It
+means no fallback took over: none is configured, the refusal carried no credit
+token for the middleware, or every model in the chain refused. Anthropic treats
+a refused reply's partial output as incomplete, so a call waiting to complete
+never does. Earlier completions are not retracted.
+
 A tool block's `content_block_start` at an index whose block has not reached
 `content_block_stop` fails with `INTEGRATION_ERROR` and aborts pending calls
 before the new call starts, so no fragment reaches the wrong call. A start at
@@ -579,10 +681,29 @@ Create one integration per Chat Completions request. It correlates function
 arguments by choice and tool index and emits the provider's call ID. The first
 chunk for each function must carry a nonempty, unique ID. Later chunks may omit
 the ID or send `null` or `""`, as some OpenAI-compatible servers do; the function
-keeps its first ID. `function.arguments: null` adds no argument text. A
-different nonempty ID, a reused ID, invalid indices, and tool data after a
-finished choice fail the stream.
+keeps its first ID. `function.arguments: null` adds no argument text. A reused
+ID, an invalid index, and tool data after a finished choice fail the stream.
 Use `pushAll` or `readStructured` to retain every update in multi-tool chunks.
+
+Some OpenAI-compatible servers omit a tool call's `index` or send
+`index: null`, and LiteLLM numbers each chunk's calls from 0. Streamfold
+reads these shapes by ID and never adds one call's argument text to another:
+
+| Tool chunk | Result |
+| --- | --- |
+| No index, new nonempty ID | Starts a new call |
+| No index, the ID of an open call | Continues that call |
+| No index and no ID | Continues the latest open call when every other open call is complete; otherwise fails |
+| No index and no ID, with a function name | Fails, because it starts a call that has no ID |
+| No index, argument text for a call that is already complete | Fails |
+| New ID at an index whose call is complete | Completes the earlier call, then starts the new one |
+| New ID at an index whose call is incomplete | Fails ("tool id changed") |
+
+A call is complete once its arguments hold a closed object, array, or string,
+which is the parser's `complete` state. A number or a bare literal such as
+`true` never completes early. Each failure is an `INTEGRATION_ERROR` and aborts
+every pending parser. A first chunk with neither an index nor a nonempty ID
+can't be read.
 
 A choice completes only on `finish_reason: "tool_calls"` or `"stop"`, after any
 arguments in that chunk. Empty arguments remain invalid JSON; they are not
@@ -600,7 +721,10 @@ validate the tool schema or execute the call.
 The unreleased `openRouter` adapter from `streamfold/openrouter` accepts the
 decoded stream from `await sdk.chat.send({ chatRequest: { ..., stream: true } })`.
 It reads `delta.toolCalls` and `finishReason` with the same choice and call
-index rules. A provider error preserves its message and details in `cause`.
+index rules, including calls without an index, though `@openrouter/sdk`
+1.5.137 requires `index` and throws a `ZodError` on such chunks before
+Streamfold sees them.
+A provider error preserves its message and details in `cause`.
 See the [OpenRouter example](examples/README.md#openrouter-chat).
 
 #### OpenAI Agents Runner (unreleased)
@@ -626,7 +750,7 @@ with `data.type === "model"` and dispatches `data.event` by the SDK's `source`:
 
 | Source | Argument lifecycle |
 | --- | --- |
-| `openai-chat-completions` | Emits the function call ID. Uses Chat Completions finish reasons and resets choice/tool indexes at each `response_done`. |
+| `openai-chat-completions` | Emits the function call ID. Uses Chat Completions finish reasons and resets choice/tool indexes at each `response_done`. Reads calls without an index like `openAIChatCompletions`, but the Runner's own accumulator in `@openai/agents` 0.22.0 merges them into one call under the first ID. |
 | `openai-responses` | Emits the output item ID for function calls and hosted MCP calls, following the `openAI` rules. The argument-done event supplies authoritative JSON. Pending arguments finalize under the Responses EOF rules at turn end or normal EOF. |
 
 Use one integration per sequential Runner stream. Preserve its model turn
@@ -728,6 +852,15 @@ the SDK. Any received non-whitespace argument text must form valid JSON;
 incomplete or malformed arguments still fail. This applies to indexed calls and
 calls correlated only by ID.
 
+Anthropic server tool calls, such as web search, are ignored. LangChain gives a
+`server_tool_use` block a content block at its `index` but no tool call chunk;
+its input then arrives as chunks with that index and no `id`. Those chunks are
+skipped, complete or cut off at `max_tokens`, until a new `id` takes the index.
+A call that an earlier model call left at that index is finished first, as
+when a new `id` takes it. With `outputVersion: "v1"`, LangChain converts the
+`server_tool_use` block, so these chunks are still reported as
+`UNMATCHED_TOOL_EVENT`.
+
 Use one LangChain integration per model call. LangGraph's
 `streamMode: "messages"` interleaves the calls of parallel nodes, which can all
 use index 0; [`examples/langgraph.mjs`](examples/langgraph.mjs) routes each
@@ -780,7 +913,9 @@ reads them at the same time. LangGraph's `run.messages` needs
   every pending call. An `error` event's `message` becomes the error message,
   and the event is its `cause`. Previously emitted completions are not
   retracted.
-- Text, reasoning, usage, and server tool call blocks are ignored.
+- Text, reasoning, usage, and server tool call blocks are ignored. A server
+  tool call whose input was cut off, for example at `max_tokens`, finishes as
+  `invalid_tool_call`; it is ignored too.
 
 The `@langchain/core` releases checked, a sample from 1.1.43 through 1.5.1,
 finish a call with no argument text as `invalid_tool_call`, and with 1.4.1 and
@@ -894,6 +1029,20 @@ immediately; with no argument text it completes as `{}`, as `ai` does for
 empty tool input.
 `tool-call` and UI `tool-input-available` events also work without preceding
 deltas. Repeated completion events do not emit duplicate results.
+
+A `tool-input-start` with `inputEncoding: "text"` starts a call whose deltas
+are raw text, not JSON. `ai` 7.0.142 and later set it for OpenAI custom
+(free-form) tools. The reader skips that call and emits a `SKIPPED_TOOL_CALL`
+diagnostic with its `id`. Its deltas, `tool-input-end`, and final `tool-call`
+or `tool-input-available` produce no updates, and its UI `tool-input-error` or
+`tool-call` marked `invalid: true` doesn't fail the reader. A skipped call that
+never closes doesn't fail a `finish-step`, `finish`, or EOF. Other calls in the
+same stream keep streaming and completing. Read a skipped call's text from the
+SDK's own events or from the UI tool part's `rawInput`. A text start for a call
+that is still open fails with `DUPLICATE_STREAM`, like any repeated start. The
+encoding is only on `tool-input-start`, so a `tool-call` or
+`tool-input-available` with no start completes from its final input, which for
+a text tool is a JSON string.
 SDK `error` events, UI `tool-input-error` events, and `tool-call` events marked
 `invalid: true` terminate the reader, emit `STREAM_ERROR`, and abort all active
 calls. Original `Error` objects are preserved; UI error text becomes an error
@@ -926,7 +1075,9 @@ to `readStructured` with `integration: mistralChat`. The unreleased
 `frame.data.choices` and tracks each function by choice and tool index. A new
 pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder or an
 empty ID can continue a known pair, as can its original ID. Conflicting IDs or
-reuse at another pair fail with `INTEGRATION_ERROR`.
+reuse at another pair fail with `INTEGRATION_ERROR`. The SDK fills a missing
+tool `index` with 0, so separate calls can share index 0; a new ID there
+follows the Chat Completions rule for a new ID at a used index.
 
 String arguments stream as deltas. A whole argument object supersedes earlier
 deltas and seals the call's arguments. The adapter emits its final value on
@@ -980,12 +1131,13 @@ These fail with `INTEGRATION_ERROR` and abort every pending call:
   reads arguments from `raw`. The SDK also defaults an omitted `output_index`
   to 0, so parallel calls without it fail as a changed call.
 
-Create one integration per response. `mistralConversations(pool, options)`
-throws `INVALID_OPTIONS` at creation, listing every problem, when `pool` isn't
-a `StructuredStreamPool` (for example, limits passed in its place) or when
-`options` or `onDiagnostic` has the wrong type. After `finish()`, `pushAll`
-throws `INTEGRATION_ERROR`. After `readStructured` disposes the integration,
-`pushAll` and `finish()` throw `STREAM_DISPOSED`. A second successful
+Create one integration per response. Like every built-in integration,
+`mistralConversations(pool, options)` throws `INVALID_OPTIONS` at creation,
+listing every problem, when `pool` isn't a `StructuredStreamPool` (for example,
+limits passed in its place) or when `options` or `onDiagnostic` has the wrong
+type. After `finish()`, `pushAll` throws `INTEGRATION_ERROR`. After
+`readStructured` disposes the integration, `pushAll` and `finish()` throw
+`STREAM_DISPOSED`. A second successful
 `finish()` returns the completion history, like other built-in adapters.
 Text, built-in tool executions, and agent handoffs produce no updates. See the
 [Mistral conversations example](examples/README.md#mistral-conversations).
@@ -1049,10 +1201,20 @@ text retains `{}` at completion; nonempty initial arguments remain supported.
 A `step.start` without `arguments` (or with `null` or `""`) has no placeholder:
 the call completes only from argument text, and with none it fails with
 `EMPTY_INPUT`, even after `step.stop`.
-Calls finalize at `interaction.completed`, `interaction.complete`, or EOF.
+Calls finalize at EOF or when the interaction finishes: at an
+`interaction.completed` (or legacy `interaction.complete`) whose status is one
+of these:
+
+| Status on `interaction.completed` | Result |
+| --- | --- |
+| `completed`, `requires_action`, `idle`, or none | Pending calls finalize. `requires_action` is the usual end of a turn that calls tools. |
+| `requires_continuation`, `in_progress` | The hop ends, not the interaction. Pending calls stay open. |
+| `failed`, `cancelled`, `incomplete`, `budget_exceeded` | Fails with `INTEGRATION_ERROR` and aborts pending calls. |
+| `queued`, or any other value | Fails with `INTEGRATION_ERROR` and aborts pending calls, because the arguments may be incomplete. |
+
 A function-call `step.start` that reuses the index of a call not yet
-finalized, even after that call's `step.stop`, fails with `INTEGRATION_ERROR`
-and aborts pending calls.
+finalized in the same hop, even after that call's `step.stop`, fails with
+`INTEGRATION_ERROR` and aborts pending calls.
 At EOF, a call with no argument text completes as `{}` only after its
 `step.stop`; otherwise `finish()` and `readStructured` fail with
 `INTEGRATION_ERROR` (with the call's `id`) and abort pending calls.
@@ -1060,10 +1222,36 @@ Interaction statuses `failed`, `cancelled`, `incomplete`, and `budget_exceeded`
 on completion or `interaction.status_update` events instead fail the reader
 and abort pending calls before finalization. The status is included in the
 error message. The interaction resource or status-update event is preserved
-as `cause`, including any continuation token. Other status updates leave
-pending calls active until completion or EOF. Successful
-completion, `requires_action` tool handoffs, and legacy events without a status
-remain supported.
+as `cause`, including any continuation token. Other status updates, including
+unrecognized ones, leave pending calls active.
+
+`@google/genai` resumes a stream that stops at the per-request decode token
+limit (`automatic_continuation`, on by default). It yields every hop's events
+on the same stream, including each hop's `interaction.created` and an
+intermediate `interaction.completed` with status `requires_continuation`.
+Pass the whole stream to one integration:
+
+- Step indices number the steps of one hop. A hop ends at a continuation
+  status or at the next `interaction.created`, and its indices no longer route
+  events. A later hop's delta at an index it hasn't started is ignored with an
+  `UNMATCHED_TOOL_EVENT` diagnostic.
+- A call cut off before its `step.stop` continues when a later hop sends a
+  function-call `step.start` with the same `id`; its deltas append to the
+  argument text already received. If that `step.start` carries arguments other
+  than `{}`, `""`, or `null`, the read fails with `INTEGRATION_ERROR`, because
+  they could repeat or continue the earlier text. A call that stopped before its
+  hop ended can't start again (`DUPLICATE_STREAM`).
+- If the interaction finishes or the stream ends before a cut-off call is
+  resumed, the read fails with `INTEGRATION_ERROR` and the call's `id`.
+- If the stream ends after a continuation status, the read fails with
+  `INTEGRATION_ERROR` even with no pending calls. Its `cause` is that hop's
+  interaction, including `continuation_token`. With
+  `automatic_continuation: false`, pass the next hop's events to the same
+  integration to continue.
+
+The SDK passes hop events through unchanged and doesn't document how a later
+hop continues a cut-off step. Resuming by `id` was tested with synthetic hops
+through the SDK, not against the Gemini API.
 Streaming `error` events also fail the reader and abort pending calls. The
 provider's message is preserved, with a fallback when omitted, and its error
 object (including the provider code) is available as `cause`.
@@ -1118,8 +1306,10 @@ and [harness-sdk#527](https://github.com/assistant-ui/harness-sdk/pull/527).
 `push` returns a deeply frozen partial JSON value. Earlier values remain stable,
 and each factory invocation owns a separate scanner. The defaults are 16 MiB
 of UTF-8 input and 128 nesting levels, and both limits follow the
-[option rules](#options). Malformed JSON, exceeded limits, and unsafe
-`__proto__` or `constructor.prototype` paths throw. Raw surrogate pairs split
+[option rules](#options). Malformed JSON and exceeded limits throw their parser
+codes. An unsafe `__proto__` or `constructor.prototype` path throws a
+`SyntaxError` with code `UNSAFE_KEY` and disposes the parser; the message names
+the rule, not the path or its value. Raw surrogate pairs split
 across deltas become visible once both halves arrive; escaped lone surrogates
 remain lossless. These are Streamfold's partial-value semantics.
 
@@ -1165,9 +1355,21 @@ Error codes include `UNEXPECTED_TOKEN`, `MISMATCHED_CLOSING`, `TRAILING_DATA`,
 `EMPTY_INPUT`, `INCOMPLETE_JSON`, `INVALID_JSON`, `PARSER_ERROR`,
 `MAX_BYTES_EXCEEDED`, `MAX_DEPTH_EXCEEDED`, `MAX_ACTIVE_STREAMS_EXCEEDED`,
 `DUPLICATE_STREAM`, `UNKNOWN_STREAM`, `STREAM_DISPOSED`, `INVALID_CHUNK`,
-`INVALID_OPTIONS`, `INTEGRATION_ERROR`, `WASM_TRAP`, and `WASM_COMPILE_BLOCKED`.
-Frozen upstream errors
+`INVALID_OPTIONS`, `LIVE_SNAPSHOT_MODIFIED`, `UNSAFE_KEY`, `INTEGRATION_ERROR`,
+`WASM_OUT_OF_MEMORY`, `WASM_TRAP`, `WASM_COMPILE_BLOCKED`, and
+`WASM_UNAVAILABLE`.
+[`LIVE_SNAPSHOT_MODIFIED`](#stream-state) and
+[`UNSAFE_KEY`](#embedded-tool-input-parser) are described with the APIs that
+throw them. Frozen upstream errors
 are rethrown unchanged if metadata cannot be attached.
+
+`WASM_OUT_OF_MEMORY` means a stream needed more of the Wasm memory that every
+stream in the process shares than was left (see
+[`IncrementalJsonScanner`](#incrementaljsonscanner)). It is a `RangeError`
+with the stream's `byteOffset`; scanner creation and pool `start()` report
+offset `0`. Only that stream stops, as with any parser error, and other
+streams continue. Finish, abort, or dispose streams you no longer need, or
+lower `maxBytes` or `maxActiveStreams`.
 
 `WASM_TRAP` means the Rust parser crashed inside WebAssembly. It is a plain
 `Error` whose `cause` is the original `WebAssembly.RuntimeError`. Streamfold
@@ -1187,13 +1389,25 @@ it with this code instead of `INTEGRATION_ERROR`. Nothing is cached, so each
 attempt compiles again. Parse in Node.js instead of an edge isolate, or add
 `'wasm-unsafe-eval'` to the page's `script-src`.
 
-`onDiagnostic` is optional; nothing is logged by default. Diagnostics include
+`WASM_UNAVAILABLE` means the runtime has no `WebAssembly` at all, so nothing
+was compiled and the error has no `cause`. Node.js started with `--jitless` is
+one such runtime. It is a plain `Error`, thrown and reported from the same
+places as `WASM_COMPILE_BLOCKED`, and nothing is cached. Remove `--jitless`, or
+run Streamfold in a runtime with WebAssembly support.
+
+`onDiagnostic` is optional; nothing is logged by default. A built-in
+integration throws `INVALID_OPTIONS` when it is created with an `onDiagnostic`
+that isn't a function or `undefined`. `readStructured` rejects one passed beside
+`integration` itself, before it creates the integration. Diagnostics include
 `code`, `message`, `adapter`, and relevant event/call context:
 
 - `NO_TOOL_EVENTS`: emitted once at `finish()` after events were consumed but
   no calls matched. Text-only responses are valid; this is a debugging hint.
 - `UNMATCHED_TOOL_EVENT`: a recognizable tool event lacks a matching ID/index
   or start. Unrelated text events are ignored.
+- `SKIPPED_TOOL_CALL`: a recognized call has input the reader doesn't parse,
+  such as a Vercel AI tool input with `inputEncoding: "text"`. It is emitted
+  once per call, with the call's `id`; the call produces no updates.
 - `STREAM_ERROR`: a terminal failure, with the original `error`.
 
 Diagnostics do not attach event payloads or argument text. They do contain

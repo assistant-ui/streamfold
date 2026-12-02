@@ -26,7 +26,11 @@ import {
   disableAssistantStream,
   createStructuredStream as createAssistantUiStream,
 } from "streamfold/assistant-ui";
-import { createStructuredStream as createVercelAiStream, createToolInputParser } from "streamfold/vercel-ai";
+import {
+  createStructuredStream as createVercelAiStream,
+  createToolInputParser,
+  type VercelAiToolInputEvent,
+} from "streamfold/vercel-ai";
 import { agUI } from "streamfold/ag-ui";
 import { anthropic } from "streamfold/anthropic";
 import { cohere } from "streamfold/cohere";
@@ -135,6 +139,11 @@ vercelAi.push({
 });
 vercelAi.push({ type: "finish-step" });
 vercelAi.push({ type: "finish", finishReason: "error" });
+type VercelAiToolInputStart = Extract<VercelAiToolInputEvent, { type: "tool-input-start" }>;
+({ type: "tool-input-start", id: "call-2", toolName: "apply_patch", inputEncoding: "text" }) satisfies VercelAiToolInputStart;
+({ type: "tool-input-start", toolCallId: "call-2", toolName: "search", inputEncoding: "json" }) satisfies VercelAiToolInputStart;
+// @ts-expect-error inputEncoding is "json" or "text"
+({ type: "tool-input-start", id: "call-2", toolName: "apply_patch", inputEncoding: "base64" }) satisfies VercelAiToolInputStart;
 
 type WeatherEvent =
   | { kind: "begin" | "done"; id: number }
@@ -258,6 +267,7 @@ const onDiagnostic = (
   diagnostic: import("streamfold").StructuredStreamDiagnostic,
 ) => {
   diagnostic.adapter satisfies string;
+  if (diagnostic.code === "SKIPPED_TOOL_CALL") diagnostic.id satisfies unknown;
   if (isStructuredStreamError(diagnostic.error)) {
     diagnostic.error.code satisfies string;
     diagnostic.error.byteOffset satisfies number | undefined;

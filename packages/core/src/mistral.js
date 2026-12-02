@@ -2,7 +2,6 @@ import { createStructuredStreamPool } from "./index.js";
 import { streamError } from "./internal/errors.js";
 import { append, createIntegration } from "./internal/integration.js";
 import { createChatCompletions } from "./internal/openai-chat-completions.js";
-import { describe, isOptionsObject } from "./internal/options.js";
 
 const fields = {
   adapter: "mistral-chat",
@@ -19,30 +18,7 @@ const fields = {
 export const mistralChat = (pool, options) => createChatCompletions(pool, options, fields);
 
 const adapter = "mistral-conversations";
-const poolMethods = ["start", "push", "finish", "abort", "has"];
 const decodedFrames = "pass frames decoded by the SDK's `beta.conversations` streams";
-
-// Report every invalid argument at once, before any event arrives.
-const assertArguments = (pool, options) => {
-  const issues = [];
-  if (pool !== undefined && !poolMethods.every((name) => typeof pool?.[name] === "function")) {
-    issues.push(
-      `\`mistralConversations\` takes a StructuredStreamPool or undefined as its first argument (received ${describe(pool)}); pass limits to \`createStructuredStreamPool(limits)\`, or as \`limits\` to \`readStructured\``,
-    );
-  }
-  if (options !== undefined && !isOptionsObject(options)) {
-    issues.push(
-      `\`mistralConversations\` options must be an object or undefined (received ${describe(options)})`,
-    );
-  } else if (options?.onDiagnostic !== undefined && typeof options.onDiagnostic !== "function") {
-    issues.push(
-      `\`onDiagnostic\` must be a function or undefined (received ${describe(options.onDiagnostic)})`,
-    );
-  }
-  if (issues.length > 0) {
-    throw streamError(new TypeError(`${issues.join("; ")}.`), "INVALID_OPTIONS", { adapter });
-  }
-};
 
 const closed = (status) =>
   streamError(
@@ -58,8 +34,7 @@ const conflict = (message, id) => streamError(new Error(message), "INTEGRATION_E
  * Parse function arguments from one Mistral Conversations stream
  * (`startStream`, `appendStream`, or `restartStream`).
  */
-export const mistralConversations = (pool, options) => {
-  assertArguments(pool, options);
+export const mistralConversations = (pool = createStructuredStreamPool(), options) => {
   // Conversations has no per-call end event, and parallel calls interleave by
   // output index, so every call stays open until conversation.response.done.
   const calls = new Map();
@@ -71,7 +46,7 @@ export const mistralConversations = (pool, options) => {
     indexes.clear();
   };
   return createIntegration(
-    pool ?? createStructuredStreamPool(),
+    pool,
     (frame, operations) => {
       if (status === "finished" || status === "disposed") throw closed(status);
       const event = frame?.data;

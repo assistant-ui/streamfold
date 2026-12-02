@@ -1,12 +1,19 @@
 import { createStructuredStream, createStructuredStreamPool } from "./index.js";
 import { annotateError } from "./internal/errors.js";
-import { hasUnsafeKey } from "./internal/unsafe-keys.js";
+import { hasUnsafeKey, unsafeKeyError } from "./internal/unsafe-keys.js";
 import { assertOptionsObject } from "./internal/options.js";
 import { createEmptyArguments, createIntegration } from "./internal/integration.js";
 
 export const vercelAI = (pool = createStructuredStreamPool(), options) => {
   let inStep = false;
   const emptyArguments = createEmptyArguments();
+  // Calls whose input streams as raw text (`inputEncoding: "text"`), not JSON.
+  // Every later event for these IDs is ignored until EOF.
+  const textInputs = new Set();
+  const clear = () => {
+    emptyArguments.clear();
+    textInputs.clear();
+  };
   const completePending = (complete, ending) => {
     emptyArguments.assertClosed(
       pool,
@@ -29,6 +36,8 @@ export const vercelAI = (pool = createStructuredStreamPool(), options) => {
         event.type === "tool-input-error" ||
         (event.type === "tool-call" && event.invalid === true)
       ) {
+        // The reader never parsed a skipped call, so its validity is the application's concern.
+        if (event.type !== "error" && textInputs.has(event.toolCallId)) return undefined;
         const failure = event.error;
         throw annotateError(
           failure instanceof Error ? failure : new Error(
@@ -68,7 +77,17 @@ export const vercelAI = (pool = createStructuredStreamPool(), options) => {
         return undefined;
       }
 
-      if (event.type === "tool-input-start") return emptyArguments.start(calls.start(id), id);
+      if (event.type === "tool-input-start") {
+        // A text start for an open call falls through and fails as a duplicate start.
+        if (event.inputEncoding === "text" && !calls.has(id)) {
+          textInputs.add(id);
+          calls.skipped('Tool input uses inputEncoding "text", not JSON; the call is skipped', id);
+          return undefined;
+        }
+        textInputs.delete(id);
+        return emptyArguments.start(calls.start(id), id);
+      }
+      if (textInputs.has(id)) return undefined;
       if (event.type === "tool-input-delta") {
         const delta = event.delta ?? event.inputTextDelta;
         return emptyArguments.push(calls.push(id, delta), id, delta);
@@ -85,11 +104,11 @@ export const vercelAI = (pool = createStructuredStreamPool(), options) => {
     },
     (complete) => {
       completePending(complete);
-      emptyArguments.clear();
+      clear();
     },
     "vercel-ai",
     options,
-    () => emptyArguments.clear(),
+    clear,
   );
 };
 
@@ -103,7 +122,7 @@ export const createToolInputParser = (options) => {
       const update = parser.push(delta);
       if (update.changes.some(hasUnsafeKey)) {
         parser.dispose();
-        throw new SyntaxError("Streamfold: unsafe key in tool input");
+        throw unsafeKeyError();
       }
       return update.partialValue;
     },

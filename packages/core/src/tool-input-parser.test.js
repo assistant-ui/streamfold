@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { isStructuredStreamError } from "./index.js";
 import { createToolInputParser } from "./vercel-ai.js";
 
 test("embedded tool parsers isolate calls and preserve nested partial snapshots", () => {
@@ -37,7 +38,14 @@ test("embedded tool parsers reject unsafe paths and release their scanner", () =
   ]) {
     const parser = createToolInputParser();
     for (const chunk of chunks.slice(0, -1)) parser.push(chunk);
-    assert.throws(() => parser.push(chunks.at(-1)), /unsafe key/);
+    assert.throws(() => parser.push(chunks.at(-1)), (error) => {
+      assert.ok(error instanceof SyntaxError);
+      assert.equal(isStructuredStreamError(error), true);
+      assert.equal(error.code, "UNSAFE_KEY");
+      assert.match(error.message, /__proto__/);
+      assert.doesNotMatch(error.message, /polluted/);
+      return true;
+    });
     assert.throws(() => parser.push(""), { code: "STREAM_DISPOSED" });
     assert.equal(Object.hasOwn(Object.prototype, "polluted"), false);
     parser.dispose();

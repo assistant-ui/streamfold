@@ -21,20 +21,20 @@ export const describe = (value) => {
 export const isOptionsObject = (options) =>
   typeof options === "object" && options !== null && !Array.isArray(options);
 
-const invalidOptions = (issues) => {
+export const invalidOptions = (issues, details) => {
   const message = issues.map(({ message }) => message).join("; ");
   const ErrorClass = issues.every(({ range }) => range) ? RangeError : TypeError;
-  return streamError(new ErrorClass(message), "INVALID_OPTIONS");
+  return streamError(new ErrorClass(message), "INVALID_OPTIONS", details);
 };
+
+const optionsObjectIssue = (options, name) => ({
+  message: `${name} must be an object or undefined (received ${describe(options)})`,
+  range: false,
+});
 
 export const assertOptionsObject = (options, name = "Streamfold options") => {
   if (options === undefined || isOptionsObject(options)) return;
-  throw invalidOptions([
-    {
-      message: `${name} must be an object or undefined (received ${describe(options)})`,
-      range: false,
-    },
-  ]);
+  throw invalidOptions([optionsObjectIssue(options, name)]);
 };
 
 const readLimit = (issues, options, name, max) => {
@@ -58,10 +58,7 @@ const readSnapshots = (issues, options) => {
   return undefined;
 };
 
-// Validates every key before throwing so one error reports all problems.
-export const normalizeStreamLimits = (options = {}, pool = false) => {
-  assertOptionsObject(options);
-  const issues = [];
+const readStreamLimits = (issues, options, pool) => {
   const limits = {
     maxBytes: readLimit(issues, options, "maxBytes", MAX_LIMIT),
     maxDepth: readLimit(issues, options, "maxDepth", MAX_DEPTH),
@@ -69,6 +66,22 @@ export const normalizeStreamLimits = (options = {}, pool = false) => {
   if (pool)
     limits.maxActiveStreams = readLimit(issues, options, "maxActiveStreams", MAX_LIMIT);
   limits.snapshots = readSnapshots(issues, options);
+  return limits;
+};
+
+// Adds a limits object's problems to a caller's own list, so an entry point
+// with more options can still report everything in one error.
+export const collectStreamLimitIssues = (issues, options, name, pool = false) => {
+  if (options === undefined) return;
+  if (isOptionsObject(options)) readStreamLimits(issues, options, pool);
+  else issues.push(optionsObjectIssue(options, name));
+};
+
+// Validates every key before throwing so one error reports all problems.
+export const normalizeStreamLimits = (options = {}, pool = false) => {
+  assertOptionsObject(options);
+  const issues = [];
+  const limits = readStreamLimits(issues, options, pool);
   if (issues.length > 0) throw invalidOptions(issues);
   return limits;
 };

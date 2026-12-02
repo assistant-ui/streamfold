@@ -21,7 +21,7 @@ Mistral Conversations, LangChain stream events, and Strands Agents) are unreleas
 | Event source | Import | SDK tested | Evidence |
 | --- | --- | --- | --- |
 | assistant-stream chunks | `streamfold/assistant-ui` | `assistant-stream` 0.3.54 | Partial-value and field-state conformance; event/lifecycle fixtures; production demo |
-| Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.166 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, and failure tests |
+| Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.166 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, skipped text-encoded inputs (also through `DefaultChatTransport`), and failure tests |
 | Mistral `chat.stream` | `streamfold/mistral` (`mistralChat`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder, interleaved IDs, whole argument objects, truncation, stalled reader cancellation |
 | Mistral Conversations `startStream`, `appendStream`, `restartStream` | `streamfold/mistral` (`mistralConversations`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder for all three methods, interleaved parallel calls, the SDK's `UNKNOWN` fallback, error events, EOF before `conversation.response.done`, stalled reader cancellation, SDK types |
 | OpenAI Responses | `streamfold/openai` (`openAI`) | `openai` 7.47.0 | Real SDK SSE decoder with synthetic responses, remote MCP calls, failures, and incomplete endings |
@@ -32,7 +32,7 @@ Mistral Conversations, LangChain stream events, and Strands Agents) are unreleas
 | Anthropic Messages and beta Messages | `streamfold/anthropic` | `@anthropic-ai/sdk` 1.14.0 | Real SDK stream decoding, initial inputs, JSON deltas, server tools, beta MCP tool inputs, and `toolRunner` turns |
 | Cohere v2 Chat | `streamfold/cohere` | `cohere-ai` 8.3.1 | Real SDK SSE decoder, camelCase conversion, interleaved calls, no-argument calls, terminal failures |
 | Amazon Bedrock ConverseStream | `streamfold/bedrock` | `@aws-sdk/client-bedrock-runtime` 3.1161.0 | Real SDK event-stream serialization/deserialization through an injected request handler, including tool blocks without input deltas |
-| Gemini Interactions | `streamfold/gemini` | `@google/genai` 3.5.0 | Real SDK Interactions SSE decoder, streamed arguments and terminal outcomes |
+| Gemini Interactions | `streamfold/gemini` | `@google/genai` 3.6.1 (pinned) | Real SDK Interactions SSE decoder, streamed arguments and terminal outcomes, automatic continuation across two synthetic hops |
 | LangChain message chunks | `streamfold/langchain` | `@langchain/core` 1.4.1 | Real `AIMessageChunk`/`convertToChunk` objects, indexed and unindexed arguments |
 | LangChain stream events (`ChatModelStreamEvent`) | `streamfold/langchain` (`langchainStreamEvents`, unreleased) | `@langchain/core` 1.4.1 (pinned), 1.5.1 (separate run); `@langchain/langgraph` 1.7.5 | Real v3 graphs with scripted chat models: core-converted slices, native snapshot and `error` events, `invalid_tool_call`, parallel handles, a model that throws, whole messages, abort, early exit |
 | Pi native `AssistantMessageEvent` | `streamfold/pi` (unreleased) | `@earendil-works/pi-ai` 1.6.0 (pinned) | Offline OpenAI Chat, Anthropic Messages, and Google Gemini GenerateContent decoders, SDK types, split and complete inputs, cancellation |
@@ -191,10 +191,51 @@ message stream does not stop it. Real agents with a scripted
 fallbacks, a call cut off by `length`, abort, and early exit. No provider
 model integration was tested.
 
+With `@google/genai` 3.6.1, a streamed `interactions.create()` that stops at
+the per-request decode limit continues automatically: the SDK sends the next
+request with the hop's `continuation_token` and `previous_interaction_id`, and
+yields both hops' events, each with its own `interaction.created` and
+`interaction.completed`, unchanged. A mocked `fetch` returns two synthetic hops
+in which a function call cut off in the first hop resumes at a restarted index
+in the second. Whether the Gemini API restarts indices or repeats `step.start`
+for a cut-off call was not checked against the live API; the SDK doesn't
+document either.
+
 Gemini's adapter targets **Interactions**, not native GenerateContent object
 arguments. The Ollama example below targets its OpenAI-compatible endpoint,
 not native `/api/chat` object arguments. Completed argument objects do not need
 incremental string parsing.
+
+## OpenAI-compatible tool calls without an index
+
+Checked on 2026-12-01 with offline fixtures through `openai` 7.47.0's
+`chat.completions.create({ stream: true })` decoder. No server was called, and
+no fixture is a recorded response; each one names its source. Streamfold reads
+these shapes from a build containing this change, not from 0.1.21. The
+[API reference](API.md#built-in-sdk-adapters) lists the rules.
+
+| Server | Shape | Source | Result |
+| --- | --- | --- | --- |
+| Gemini OpenAI-compatible endpoint | Whole calls with no `index`, `id: "0"`, `finish_reason: "stop"` | Bug reports quoting gemini-2.0-flash-exp and gemini-1.5-pro-latest output ([59886](https://discuss.ai.google.dev/t/59886), [58174](https://discuss.ai.google.dev/t/58174)); vercel/ai's openai-compatible chunk schema notes "google does not send index" | Reads each call by its ID; fails if a later call repeats `"0"` |
+| Gemini 2.5 | `id: ""` and no `index` | A non-streaming report for gemini-2.5-pro-exp-03-25 ([77073](https://discuss.ai.google.dev/t/77073)) | Fails: the call has no usable ID |
+| Fireworks | No `index`; continuations with `id: null` | Its API reference's `DeltaMessage` schema. Low confidence: its function-calling guide reads `tool_call.index` | Reads it |
+| Cerebras | `index: null`, `id: null` on continuations | `@cerebras/cerebras_cloud_sdk` 1.92.0 types only | Reads it |
+| LiteLLM proxy | Each chunk's calls numbered from 0, so one whole call per chunk arrives at index 0 with a new ID | `litellm/types/utils.py` lines 1709-1727 at `5da7b23` | Reads it when each earlier call is complete; fails otherwise |
+
+Each SDK decoder handles a missing `index` differently:
+
+- `openai` 7.47.0's `create({ stream: true })` passes chunks through unchanged.
+  Its `chat.completions.stream()` helper throws `invalid tool call index:
+  undefined`, so pass the `create` stream to `openAIChatCompletions`.
+- `@openrouter/sdk` 1.5.137 requires `index` and throws a `ZodError`.
+- `@mistralai/mistralai` 3.4.0 fills a missing `index` with 0, like LiteLLM.
+- `@openai/agents` 0.22.0 keys calls by `index` in its own accumulator. Given two
+  calls without one, its Runner returns a single call under the first ID with
+  both argument strings joined. `openAIAgents` reports the two calls
+  separately, so its updates no longer match the call the Runner executes.
+
+Without an index, Streamfold can tell calls apart only by ID. It fails when a
+chunk has neither and more than one open call could take its arguments.
 
 ## AG-UI client boundary
 
@@ -372,6 +413,69 @@ throw it after the prompt. A function without parameters sends no chunks. A
 prompt that stops mid-call, from an abort or `maxTokens`, never sends
 `done: true`, and `finish()` fails with `INCOMPLETE_JSON`. The tests call the
 callback directly; node-llama-cpp wasn't installed.
+
+## AI SDK `useChat` transports
+
+`DefaultChatTransport` responses work with `vercelAI` as it is.
+[`examples/vercel-ai-chat-transport.mjs`](examples/vercel-ai-chat-transport.mjs)
+shows how, checked on 2026-12-01 with `ai` 7.0.166. `useChat` from `@ai-sdk/react` creates
+a `Chat`, which extends `AbstractChat` from `ai` (read in `@ai-sdk/react`
+4.0.192's source, not installed). `AbstractChat` passes the
+`ReadableStream<UIMessageChunk>` from `transport.sendMessages()`, or
+`reconnectToStream()` on resume, to `processUIMessageStream` and exposes only
+assembled messages. The example calls `sendMessages()` itself and reads those
+chunks; it doesn't read them alongside `useChat`.
+
+`readUIMessageStream` doesn't work here: it yields whole `UIMessage`
+snapshots, not chunks, so `vercelAI` reads no tool input, doesn't fail, and
+reports only `NO_TOOL_EVENTS`.
+
+The real transport ran against a mocked `fetch` whose routes run real
+`streamText(...).toUIMessageStreamResponse()` and `ToolLoopAgent` with
+`createAgentUIStreamResponse` over a scripted `MockLanguageModelV4`. That
+covers one call in fragments, interleaved calls, a dynamic tool across agent
+steps, a provider error (the route masks its text as `An error occurred.` by
+default), early exit, and abort. Every tool takes JSON input. A separate run,
+not checked in, repeated the tool, dynamic tool, agent, and
+`readUIMessageStream` checks with `ai` 5.0.295 (`Experimental_Agent`) and
+6.0.340 (`ToolLoopAgent`). No route was served over HTTP.
+
+## Effect AI
+
+Effect AI response streams work with `agUI` as it is.
+[`examples/effect-ai.mjs`](examples/effect-ai.mjs) shows how, checked on
+2026-12-01 with `effect` 4.1.7, where the AI modules are `effect/ai`. `AgUi.fromStreamParts`
+converts the parts `LanguageModel.streamText()` streams into AG-UI events; its
+source marks it experimental and since 4.1.0. Streamed parameters become
+`TOOL_CALL_START`, `TOOL_CALL_ARGS`, and `TOOL_CALL_END`, and a call that
+arrives whole becomes the same three events with its parameters as one JSON
+fragment. From the tests and 4.1.7's source:
+
+- A call completes at `TOOL_CALL_END`, before Effect decodes its parameters
+  with the tool's schema. Input that fails the schema completes, then the read
+  rejects with `ToolParameterValidationError`.
+- A failed stream rejects the read with the original `AiError`. An `error`
+  part becomes `RUN_ERROR` with the fixed message `The model reported an
+  error.`; the part's error goes only to Effect's logger.
+- The finish reason is dropped, so a call cut off by `length` fails with
+  `INCOMPLETE_JSON` when the stream ends.
+- `AgUi.withRunLifecycle` turns a failed stream into `RUN_ERROR` with the fixed
+  message `The agent run failed.` and logs the cause. It closes calls left open
+  only when the stream ends normally.
+- Leaving the loop early or aborting interrupts the stream through
+  `Stream.toAsyncIterable`, which runs the model stream's finalizers.
+
+The tests run the real `LanguageModel.streamText()` with a toolkit over a model
+built with `LanguageModel.make` that streams scripted parts. No provider
+package, such as `@effect/ai-openai` 4.1.7, was run, and neither was
+`AgUiServer`.
+
+`effect` 4.1.7 is an exact root dev dependency. It has no dependencies or
+install scripts and takes 69 MiB in 3,243 files once installed. pnpm also
+links it into the optional `effect` peer of two packages Mastra installs:
+`@standard-community/standard-json`, whose `^3.20.0 || ^4.0.0` it meets, and
+`@standard-community/standard-openapi`, whose `^3.20.0` it doesn't. That one
+is a peer warning; the Mastra example tests still pass.
 
 ## Examples and version requirements
 

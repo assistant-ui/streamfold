@@ -11,6 +11,16 @@ fn is_json_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\n' | b'\r' | b'\t')
 }
 
+/// Reserves room for `additional` more items in a buffer that grows with the
+/// input, or fails with `OutOfMemory`. Every parser in a Wasm instance shares
+/// one memory, so failing here fails only this parser, where an infallible
+/// allocation would abort the instance and every parser on it.
+fn reserve<T>(buffer: &mut Vec<T>, additional: usize, offset: usize) -> Result<(), StreamError> {
+    buffer
+        .try_reserve(additional)
+        .map_err(|_| StreamError::OutOfMemory { offset })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Container {
     Object,
@@ -27,6 +37,7 @@ pub enum StreamError {
     InvalidJson { offset: usize },
     MaxBytesExceeded { offset: usize, limit: usize },
     MaxDepthExceeded { offset: usize, limit: usize },
+    OutOfMemory { offset: usize },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,13 +131,11 @@ impl JsonStreamParser {
                 }
                 b'{' => {
                     self.started = true;
-                    self.check_depth(offset)?;
-                    self.stack.push(Container::Object);
+                    self.open(Container::Object, offset)?;
                 }
                 b'[' => {
                     self.started = true;
-                    self.check_depth(offset)?;
-                    self.stack.push(Container::Array);
+                    self.open(Container::Array, offset)?;
                 }
                 b'}' => self.close(Container::Object, offset, byte)?,
                 b']' => self.close(Container::Array, offset, byte)?,
@@ -193,13 +202,15 @@ impl JsonStreamParser {
         Ok(())
     }
 
-    fn check_depth(&self, offset: usize) -> Result<(), StreamError> {
+    fn open(&mut self, container: Container, offset: usize) -> Result<(), StreamError> {
         if self.stack.len() >= self.max_depth {
             return Err(StreamError::MaxDepthExceeded {
                 offset,
                 limit: self.max_depth,
             });
         }
+        reserve(&mut self.stack, 1, offset)?;
+        self.stack.push(container);
         Ok(())
     }
 }
