@@ -2,10 +2,24 @@ import { createStructuredStreamPool } from "./index.js";
 import { streamError } from "./internal/errors.js";
 import { createIntegration } from "./internal/integration.js";
 
+const TOOL_BLOCK_TYPES = new Set(["tool_use", "server_tool_use", "mcp_tool_use"]);
+
 export const anthropic = (pool = createStructuredStreamPool(), options) => {
   const callsByIndex = new Map();
+  // Calls whose block stopped, in model order, until the stream moves on. A
+  // refusal closes the block it cuts off too, and only the next event shows it.
+  const held = [];
   const completeCall = (complete, { id, initialArguments }) =>
     complete(id, initialArguments === undefined ? undefined : () => initialArguments);
+  const release = (complete) => {
+    let update;
+    for (const call of held.splice(0)) update = completeCall(complete, call) ?? update;
+    return update;
+  };
+  const clear = () => {
+    callsByIndex.clear();
+    held.length = 0;
+  };
 
   return createIntegration(
     pool,
@@ -13,12 +27,25 @@ export const anthropic = (pool = createStructuredStreamPool(), options) => {
       if (event.type === "error") {
         throw new Error(event.error?.message ?? "Anthropic stream failed", { cause: event.error });
       }
-      if (
-        event.type === "content_block_start" &&
-        (event.content_block.type === "tool_use" ||
-          event.content_block.type === "server_tool_use" ||
-          event.content_block.type === "mcp_tool_use")
-      ) {
+      if (event.type === "message_delta") {
+        if (event.delta?.stop_reason === "refusal") {
+          const category = event.delta.stop_details?.category;
+          throw new Error(
+            `Anthropic stopped the message with stop_reason "refusal"${category ? ` (${category})` : ""}; its output is incomplete, so discard its tool calls. Configure refusal fallbacks to continue on another model.`,
+            { cause: event },
+          );
+        }
+        return release(calls.complete);
+      }
+      if (event.type === "content_block_start") {
+        if (event.content_block.type === "fallback") {
+          // Anthropic drops tool calls the refused model left before this block.
+          for (const { id } of [...held, ...callsByIndex.values()]) pool.abort(id);
+          clear();
+          return undefined;
+        }
+        const released = release(calls.complete);
+        if (!TOOL_BLOCK_TYPES.has(event.content_block.type)) return released;
         const open = callsByIndex.get(event.index);
         if (open !== undefined) {
           throw new Error(
@@ -52,11 +79,12 @@ export const anthropic = (pool = createStructuredStreamPool(), options) => {
       }
       if (event.type === "content_block_stop") {
         callsByIndex.delete(event.index);
-        return completeCall(calls.complete, call);
+        held.push(call);
       }
       return undefined;
     },
     (complete) => {
+      release(complete);
       for (const call of callsByIndex.values()) {
         if (call.initialArguments !== undefined) {
           throw streamError(
@@ -73,7 +101,7 @@ export const anthropic = (pool = createStructuredStreamPool(), options) => {
     },
     "anthropic",
     options,
-    () => callsByIndex.clear(),
+    clear,
   );
 };
 

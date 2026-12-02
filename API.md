@@ -504,6 +504,37 @@ and `client.beta.messages.create({ ..., stream: true })` directly. Text, thinkin
 and other non-tool SDK events can remain in the stream and are ignored.
 It collects `tool_use`, `server_tool_use`, and beta `mcp_tool_use` arguments;
 MCP tool-result blocks remain execution outcomes and are ignored.
+
+A call completes when the stream moves on from it, not at its own
+`content_block_stop`: at the next `content_block_start` of any block except
+`fallback`, at the `message_delta` that ends the message, or when the source
+ends. A refusal closes the block it cuts off too, so only the next event shows
+whether a closed call is whole. The eager tool runner in `@anthropic-ai/sdk`
+1.14.0 waits the same way. This is unreleased; Streamfold 0.1.21 completes a
+call at its `content_block_stop`, one event earlier. A server or MCP tool call
+completes when its result block starts.
+
+With server-side `fallbacks` or the SDK's `betaRefusalFallbackMiddleware`, a
+model that refuses mid-reply hands over at a `fallback` content block, and the
+fallback model's events follow on the same stream. Anthropic's refusals and
+fallback guide says to leave the `tool_use` blocks before the turn's final
+`fallback` block out when you send the turn back, with no `tool_result` for
+them. A `fallback` block therefore discards every call that is open or waiting
+to complete, including one the middleware closed mid-JSON, and the read
+continues with the fallback model's calls. A discarded call gets no further
+update and no diagnostic, so treat a call without a `complete` update when the
+read ends as abandoned. A call the model moved on from before the refusal has
+already completed and is not retracted; the SDK's eager runner starts it at the
+same point. To leave it out as well, run calls after the message ends and skip
+every `tool_use` before the final `fallback` block.
+
+A `message_delta` with `stop_reason: "refusal"` fails the read with
+`INTEGRATION_ERROR` and aborts pending calls, with the event as `cause`. It
+means no fallback took over: none is configured, the refusal carried no credit
+token for the middleware, or every model in the chain refused. Anthropic treats
+a refused reply's partial output as incomplete, so a call waiting to complete
+never does. Earlier completions are not retracted.
+
 A tool block's `content_block_start` at an index whose block has not reached
 `content_block_stop` fails with `INTEGRATION_ERROR` and aborts pending calls
 before the new call starts, so no fragment reaches the wrong call. A start at
@@ -579,10 +610,29 @@ Create one integration per Chat Completions request. It correlates function
 arguments by choice and tool index and emits the provider's call ID. The first
 chunk for each function must carry a nonempty, unique ID. Later chunks may omit
 the ID or send `null` or `""`, as some OpenAI-compatible servers do; the function
-keeps its first ID. `function.arguments: null` adds no argument text. A
-different nonempty ID, a reused ID, invalid indices, and tool data after a
-finished choice fail the stream.
+keeps its first ID. `function.arguments: null` adds no argument text. A reused
+ID, an invalid index, and tool data after a finished choice fail the stream.
 Use `pushAll` or `readStructured` to retain every update in multi-tool chunks.
+
+Some OpenAI-compatible servers omit a tool call's `index` or send
+`index: null`, and LiteLLM numbers each chunk's calls from 0. Streamfold
+reads these shapes by ID and never adds one call's argument text to another:
+
+| Tool chunk | Result |
+| --- | --- |
+| No index, new nonempty ID | Starts a new call |
+| No index, the ID of an open call | Continues that call |
+| No index and no ID | Continues the latest open call when every other open call is complete; otherwise fails |
+| No index and no ID, with a function name | Fails, because it starts a call that has no ID |
+| No index, argument text for a call that is already complete | Fails |
+| New ID at an index whose call is complete | Completes the earlier call, then starts the new one |
+| New ID at an index whose call is incomplete | Fails ("tool id changed") |
+
+A call is complete once its arguments hold a closed object, array, or string,
+which is the parser's `complete` state. A number or a bare literal such as
+`true` never completes early. Each failure is an `INTEGRATION_ERROR` and aborts
+every pending parser. A first chunk with neither an index nor a nonempty ID
+can't be read.
 
 A choice completes only on `finish_reason: "tool_calls"` or `"stop"`, after any
 arguments in that chunk. Empty arguments remain invalid JSON; they are not
@@ -600,7 +650,10 @@ validate the tool schema or execute the call.
 The unreleased `openRouter` adapter from `streamfold/openrouter` accepts the
 decoded stream from `await sdk.chat.send({ chatRequest: { ..., stream: true } })`.
 It reads `delta.toolCalls` and `finishReason` with the same choice and call
-index rules. A provider error preserves its message and details in `cause`.
+index rules, including calls without an index, though `@openrouter/sdk`
+1.5.137 requires `index` and throws a `ZodError` on such chunks before
+Streamfold sees them.
+A provider error preserves its message and details in `cause`.
 See the [OpenRouter example](examples/README.md#openrouter-chat).
 
 #### OpenAI Agents Runner (unreleased)
@@ -626,7 +679,7 @@ with `data.type === "model"` and dispatches `data.event` by the SDK's `source`:
 
 | Source | Argument lifecycle |
 | --- | --- |
-| `openai-chat-completions` | Emits the function call ID. Uses Chat Completions finish reasons and resets choice/tool indexes at each `response_done`. |
+| `openai-chat-completions` | Emits the function call ID. Uses Chat Completions finish reasons and resets choice/tool indexes at each `response_done`. Reads calls without an index like `openAIChatCompletions`, but the Runner's own accumulator in `@openai/agents` 0.22.0 merges them into one call under the first ID. |
 | `openai-responses` | Emits the output item ID for function calls and hosted MCP calls, following the `openAI` rules. The argument-done event supplies authoritative JSON. Pending arguments finalize under the Responses EOF rules at turn end or normal EOF. |
 
 Use one integration per sequential Runner stream. Preserve its model turn
@@ -728,6 +781,15 @@ the SDK. Any received non-whitespace argument text must form valid JSON;
 incomplete or malformed arguments still fail. This applies to indexed calls and
 calls correlated only by ID.
 
+Anthropic server tool calls, such as web search, are ignored. LangChain gives a
+`server_tool_use` block a content block at its `index` but no tool call chunk;
+its input then arrives as chunks with that index and no `id`. Those chunks are
+skipped, complete or cut off at `max_tokens`, until a new `id` takes the index.
+A call that an earlier model call left at that index is finished first, as
+when a new `id` takes it. With `outputVersion: "v1"`, LangChain converts the
+`server_tool_use` block, so these chunks are still reported as
+`UNMATCHED_TOOL_EVENT`.
+
 Use one LangChain integration per model call. LangGraph's
 `streamMode: "messages"` interleaves the calls of parallel nodes, which can all
 use index 0; [`examples/langgraph.mjs`](examples/langgraph.mjs) routes each
@@ -780,7 +842,9 @@ reads them at the same time. LangGraph's `run.messages` needs
   every pending call. An `error` event's `message` becomes the error message,
   and the event is its `cause`. Previously emitted completions are not
   retracted.
-- Text, reasoning, usage, and server tool call blocks are ignored.
+- Text, reasoning, usage, and server tool call blocks are ignored. A server
+  tool call whose input was cut off, for example at `max_tokens`, finishes as
+  `invalid_tool_call`; it is ignored too.
 
 The `@langchain/core` releases checked, a sample from 1.1.43 through 1.5.1,
 finish a call with no argument text as `invalid_tool_call`, and with 1.4.1 and
@@ -926,7 +990,9 @@ to `readStructured` with `integration: mistralChat`. The unreleased
 `frame.data.choices` and tracks each function by choice and tool index. A new
 pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder or an
 empty ID can continue a known pair, as can its original ID. Conflicting IDs or
-reuse at another pair fail with `INTEGRATION_ERROR`.
+reuse at another pair fail with `INTEGRATION_ERROR`. The SDK fills a missing
+tool `index` with 0, so separate calls can share index 0; a new ID there
+follows the Chat Completions rule for a new ID at a used index.
 
 String arguments stream as deltas. A whole argument object supersedes earlier
 deltas and seals the call's arguments. The adapter emits its final value on
@@ -1049,10 +1115,20 @@ text retains `{}` at completion; nonempty initial arguments remain supported.
 A `step.start` without `arguments` (or with `null` or `""`) has no placeholder:
 the call completes only from argument text, and with none it fails with
 `EMPTY_INPUT`, even after `step.stop`.
-Calls finalize at `interaction.completed`, `interaction.complete`, or EOF.
+Calls finalize at EOF or when the interaction finishes: at an
+`interaction.completed` (or legacy `interaction.complete`) whose status is one
+of these:
+
+| Status on `interaction.completed` | Result |
+| --- | --- |
+| `completed`, `requires_action`, `idle`, or none | Pending calls finalize. `requires_action` is the usual end of a turn that calls tools. |
+| `requires_continuation`, `in_progress` | The hop ends, not the interaction. Pending calls stay open. |
+| `failed`, `cancelled`, `incomplete`, `budget_exceeded` | Fails with `INTEGRATION_ERROR` and aborts pending calls. |
+| `queued`, or any other value | Fails with `INTEGRATION_ERROR` and aborts pending calls, because the arguments may be incomplete. |
+
 A function-call `step.start` that reuses the index of a call not yet
-finalized, even after that call's `step.stop`, fails with `INTEGRATION_ERROR`
-and aborts pending calls.
+finalized in the same hop, even after that call's `step.stop`, fails with
+`INTEGRATION_ERROR` and aborts pending calls.
 At EOF, a call with no argument text completes as `{}` only after its
 `step.stop`; otherwise `finish()` and `readStructured` fail with
 `INTEGRATION_ERROR` (with the call's `id`) and abort pending calls.
@@ -1060,10 +1136,36 @@ Interaction statuses `failed`, `cancelled`, `incomplete`, and `budget_exceeded`
 on completion or `interaction.status_update` events instead fail the reader
 and abort pending calls before finalization. The status is included in the
 error message. The interaction resource or status-update event is preserved
-as `cause`, including any continuation token. Other status updates leave
-pending calls active until completion or EOF. Successful
-completion, `requires_action` tool handoffs, and legacy events without a status
-remain supported.
+as `cause`, including any continuation token. Other status updates, including
+unrecognized ones, leave pending calls active.
+
+`@google/genai` resumes a stream that stops at the per-request decode token
+limit (`automatic_continuation`, on by default). It yields every hop's events
+on the same stream, including each hop's `interaction.created` and an
+intermediate `interaction.completed` with status `requires_continuation`.
+Pass the whole stream to one integration:
+
+- Step indices number the steps of one hop. A hop ends at a continuation
+  status or at the next `interaction.created`, and its indices no longer route
+  events. A later hop's delta at an index it hasn't started is ignored with an
+  `UNMATCHED_TOOL_EVENT` diagnostic.
+- A call cut off before its `step.stop` continues when a later hop sends a
+  function-call `step.start` with the same `id`; its deltas append to the
+  argument text already received. If that `step.start` carries arguments other
+  than `{}`, `""`, or `null`, the read fails with `INTEGRATION_ERROR`, because
+  they could repeat or continue the earlier text. A call that stopped before its
+  hop ended can't start again (`DUPLICATE_STREAM`).
+- If the interaction finishes or the stream ends before a cut-off call is
+  resumed, the read fails with `INTEGRATION_ERROR` and the call's `id`.
+- If the stream ends after a continuation status, the read fails with
+  `INTEGRATION_ERROR` even with no pending calls. Its `cause` is that hop's
+  interaction, including `continuation_token`. With
+  `automatic_continuation: false`, pass the next hop's events to the same
+  integration to continue.
+
+The SDK passes hop events through unchanged and doesn't document how a later
+hop continues a cut-off step. Resuming by `id` was tested with synthetic hops
+through the SDK, not against the Gemini API.
 Streaming `error` events also fail the reader and abort pending calls. The
 provider's message is preserved, with a fallback when omitted, and its error
 object (including the provider code) is available as `cause`.

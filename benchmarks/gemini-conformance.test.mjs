@@ -206,3 +206,92 @@ test("Google SDK streams reject empty function calls that end before step.stop",
     }
   }
 });
+
+const hopClient = (hops, requests) => new GoogleGenAI({
+  apiKey: "test-key",
+  httpOptions: {
+    fetch: async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init);
+      requests.push(await request.json());
+      const events = hops[requests.length - 1];
+      if (events === undefined) throw new Error(`unexpected hop ${requests.length}`);
+      return new Response(
+        events.map((event) => `event: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`).join(""),
+        { headers: { "Content-Type": "text/event-stream" } },
+      );
+    },
+  },
+});
+const firstHop = [
+  { event_type: "interaction.created", interaction: { id: "hop-1", status: "in_progress" } },
+  { event_type: "step.start", index: 0, step: { type: "function_call", id: "write", name: "write_file", arguments: {} } },
+  { event_type: "step.delta", index: 0, delta: { type: "arguments_delta", arguments: '{"path":"a.txt","body":"first half ' } },
+  { event_type: "interaction.completed", interaction: { id: "hop-1", status: "requires_continuation", continuation_token: "token-1" } },
+];
+
+test("Google SDK automatic continuation keeps a function call open across hops", async () => {
+  const requests = [];
+  const client = hopClient([firstHop, [
+    { event_type: "interaction.created", interaction: { id: "hop-2", status: "in_progress" } },
+    { event_type: "step.start", index: 0, step: { type: "function_call", id: "write", name: "write_file", arguments: {} } },
+    { event_type: "step.delta", index: 0, delta: { type: "arguments_delta", arguments: 'second half"}' } },
+    { event_type: "step.stop", index: 0 },
+    { event_type: "step.start", index: 1, step: { type: "function_call", id: "read", name: "read_file", arguments: {} } },
+    { event_type: "step.delta", index: 1, delta: { type: "arguments_delta", arguments: '{"path":"b.txt"}' } },
+    { event_type: "step.stop", index: 1 },
+    { event_type: "interaction.completed", interaction: { id: "hop-2", status: "requires_action" } },
+  ]], requests);
+  const source = await client.interactions.create({
+    model: "gemini-3.8-flash", input: "Write a.txt, then read b.txt", stream: true,
+  });
+  const updates = [];
+  for await (const update of readStructured(source, { integration: gemini, limits: { snapshots: "immutable" } })) {
+    updates.push(update);
+  }
+  // The SDK's own continuation ran: one request per hop, the second resuming hop-1.
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].input, "Write a.txt, then read b.txt");
+  assert.equal(requests[1].input, undefined);
+  assert.equal(requests[1].continuation_token, "token-1");
+  assert.equal(requests[1].previous_interaction_id, "hop-1");
+  assert.deepEqual(updates.map(({ type, id }) => `${type}:${id}`), [
+    "start:write", "update:write", "update:write", "start:read", "update:read", "complete:write", "complete:read",
+  ]);
+  assert.deepEqual(updates[1].partialValue, { path: "a.txt", body: "first half " });
+  assert.deepEqual(updates.filter(({ type }) => type === "complete").map(({ id, value }) => ({ id, value })), [
+    { id: "write", value: { path: "a.txt", body: "first half second half" } },
+    { id: "read", value: { path: "b.txt" } },
+  ]);
+});
+
+test("Google SDK streams left at requires_continuation fail with the continuation token", async () => {
+  const requests = [];
+  const client = hopClient([firstHop], requests);
+  const warn = console.warn;
+  const warnings = [];
+  console.warn = (message) => warnings.push(message);
+  try {
+    const source = await client.interactions.create({
+      model: "gemini-3.8-flash", input: "Write a.txt", stream: true, automatic_continuation: false,
+    });
+    const completed = [];
+    await assert.rejects(async () => {
+      for await (const update of readStructured(source, { integration: gemini })) {
+        if (update.type === "complete") completed.push(update);
+      }
+    }, (error) => {
+      assert.equal(error.code, "INTEGRATION_ERROR");
+      assert.equal(error.adapter, "gemini");
+      assert.match(error.message, /ended after a hop with status requires_continuation/);
+      assert.equal(error.cause.continuation_token, "token-1");
+      return true;
+    });
+    assert.deepEqual(completed, []);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(requests.length, 1);
+  // The SDK warns once per process when a stream stops without continuing.
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /status='requires_continuation'/);
+});

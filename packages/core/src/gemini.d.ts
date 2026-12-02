@@ -37,7 +37,16 @@ export type GeminiToolCallEvent =
         | { readonly type: string };
     }
   | {
+      readonly event_type: "interaction.created";
+      readonly interaction?: { readonly id?: string | undefined } | undefined;
+    }
+  | {
       readonly event_type: "interaction.completed" | "interaction.complete";
+      readonly interaction?: {
+        readonly id?: string | undefined;
+        readonly status?: string | null | undefined;
+        readonly continuation_token?: string | undefined;
+      } | undefined;
     }
   | {
       readonly event_type: "interaction.status_update";

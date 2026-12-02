@@ -12,8 +12,9 @@ const delta = (index, partial_json) => ({
   delta: { type: "input_json_delta", partial_json },
 });
 const stop = (index) => ({ type: "content_block_stop", index });
+const movedOn = { type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null } };
 
-test("Anthropic completes empty tool inputs at block stop and fails at EOF without it", () => {
+test("Anthropic completes empty tool inputs after block stop and fails at EOF without it", () => {
   for (const type of ["tool_use", "server_tool_use", "mcp_tool_use"]) {
     for (const method of ["push", "pushAll"]) {
       for (const blockStop of [false, true]) {
@@ -30,7 +31,8 @@ test("Anthropic completes empty tool inputs at block stop and fails at EOF witho
           assert.equal(pool.size, 0);
           continue;
         }
-        const result = stream[method](stop(0));
+        assert.deepEqual(stream[method](stop(0)), method === "push" ? undefined : []);
+        const result = stream[method](movedOn);
         assert.deepEqual((method === "push" ? result : result[0]).value, {});
         assert.deepEqual(stream.finish().map(({ id, value }) => ({ id, value })), [
           { id: "weather", value: {} },
@@ -49,13 +51,16 @@ test("Anthropic keeps empty and streamed inputs separate across tool blocks", ()
   const partial = stream.pushAll(delta(1, '{"city":"Pa'))[0];
   assert.deepEqual(partial.partialValue, { city: "Pa" });
   stream.pushAll(delta(1, 'ris"}'));
-  assert.deepEqual(stream.pushAll(stop(1))[0].value, { city: "Paris" });
-  assert.deepEqual(stream.pushAll(stop(0))[0].value, {});
+  assert.deepEqual(stream.pushAll(stop(1)), []);
+  assert.deepEqual(stream.pushAll(stop(0)), []);
   assert.deepEqual(stream.pushAll(stop(0)), []);
   assert.deepEqual(stream.pushAll({
     type: "content_block_start", index: 2,
     content_block: { type: "mcp_tool_result", tool_use_id: "empty", content: "Done", is_error: false },
-  }), []);
+  }).map(({ type, id, value }) => [type, id, value]), [
+    ["complete", "paris", { city: "Paris" }],
+    ["complete", "empty", {}],
+  ]);
   assert.deepEqual(stream.finish().map(({ id, value }) => ({ id, value })), [
     { id: "paris", value: { city: "Paris" } },
     { id: "empty", value: {} },
@@ -74,8 +79,10 @@ test("Anthropic empty placeholders do not hide invalid arguments or bypass limit
       stream.pushAll(start(0, "weather"));
       assert.throws(() => {
         stream.pushAll(delta(0, text));
-        if (blockStop) stream.pushAll(stop(0));
-        else stream.finish();
+        if (blockStop) {
+          assert.deepEqual(stream.pushAll(stop(0)), []);
+          stream.pushAll(movedOn);
+        } else stream.finish();
       }, {
         code: blockStop || text !== "" ? code : "INTEGRATION_ERROR",
         id: "weather",
@@ -118,8 +125,10 @@ test("Anthropic rejects whitespace-only argument text with EMPTY_INPUT", () => {
       stream[method](start(0, "weather"));
       stream[method](delta(0, " "));
       assert.throws(() => {
-        if (blockStop) stream[method](stop(0));
-        else stream.finish();
+        if (blockStop) {
+          stream[method](stop(0));
+          stream[method](movedOn);
+        } else stream.finish();
       }, { code: "EMPTY_INPUT", id: "weather", adapter: "anthropic" });
       assert.equal(pool.size, 0);
     }
@@ -178,8 +187,10 @@ test("Anthropic MCP initial inputs retain byte/depth limits and clean up failure
       stream.push(start(0, "mcp", "mcp_tool_use", { city: { name: "Paris" } }));
       assert.throws(
         () => {
-          if (blockStop) stream.push(stop(0));
-          else stream.finish();
+          if (blockStop) {
+            assert.equal(stream.push(stop(0)), undefined);
+            stream.push(movedOn);
+          } else stream.finish();
         },
         { code: blockStop ? code : "INTEGRATION_ERROR", id: "mcp", adapter: "anthropic" },
       );
