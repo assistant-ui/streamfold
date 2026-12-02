@@ -205,7 +205,10 @@ export interface ReadStructuredIntegrationOptions<Event, Id = string>
   readonly limits?: StructuredStreamPoolOptions | undefined;
 }
 
-/** Consume decoded events, finalizing at EOF and disposing on every exit. */
+/**
+ * Consume decoded events, finalizing at EOF and disposing on every exit.
+ * The first `next()` rejects with one `INVALID_OPTIONS` error listing every invalid argument.
+ */
 export function readStructured<Event, Id = string>(
   events: AsyncIterable<Event> | Iterable<Event> | ReadableStream<Event>,
   options:
