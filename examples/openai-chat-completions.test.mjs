@@ -181,6 +181,149 @@ for (const [label, firstType, nextType] of [
   });
 }
 
+// Tool-call shapes from servers that omit `index`, or that fill it per chunk.
+// None were recorded live for these tests: each fixture names where its shape
+// comes from, and the chunk envelope (id, created, model) is synthetic.
+const compatible = (tool_calls, finish_reason = null) => ({
+  ...chunk(tool_calls, finish_reason),
+  choices: [{ index: 0, delta: { role: "assistant", tool_calls }, finish_reason }],
+});
+const weather = (id, args) => ({
+  id,
+  type: "function",
+  function: { name: "get_current_weather", arguments: args },
+});
+const readCompatible = async (events) => {
+  const sse = encode(events) + "data: [DONE]\n\n";
+  const client = new OpenAI({
+    apiKey: "fixture",
+    fetch: async () =>
+      new Response(sse, { headers: { "Content-Type": "text/event-stream" } }),
+  });
+  const source = await client.chat.completions.create(request);
+  const completed = [];
+  for await (const update of readToolInputs(source))
+    if (update.type === "complete") completed.push([update.id, update.value]);
+  return completed;
+};
+
+for (const { server, events, completed } of [
+  {
+    server: "Gemini calls without an index",
+    source:
+      "gemini-2.0-flash-exp delta quoted in https://discuss.ai.google.dev/t/59886 (no index, id \"0\"); " +
+      "finish_reason stop with tool calls as in https://discuss.ai.google.dev/t/58174",
+    events: [
+      compatible(
+        [weather("0", '{"location":"Miami","unit":"fahrenheit"}')],
+        "stop",
+      ),
+    ],
+    completed: [["0", { location: "Miami", unit: "fahrenheit" }]],
+  },
+  {
+    server: "parallel Gemini calls without an index",
+    source:
+      "not recorded: the same per-call shape twice in one delta, as vercel/ai's openai-compatible " +
+      "chunk schema allows (`index: z.number().nullish(), //google does not send index`)",
+    events: [
+      compatible(
+        [
+          weather("call_miami", '{"location":"Miami"}'),
+          weather("call_paris", '{"location":"Paris"}'),
+        ],
+        "stop",
+      ),
+    ],
+    completed: [
+      ["call_miami", { location: "Miami" }],
+      ["call_paris", { location: "Paris" }],
+    ],
+  },
+  {
+    server: "Fireworks calls without an index",
+    source:
+      "schema only, low confidence: DeltaMessage.tool_calls items in https://docs.fireworks.ai/api-reference/post-chatcompletions " +
+      "have no index, a nullable id, and type defaulting to function; the function-calling guide's code still reads tool_call.index",
+    events: [
+      compatible([weather("call_fw", '{"location":')]),
+      compatible([{ id: null, type: "function", function: { name: null, arguments: '"Miami"}' } }]),
+      compatible([], "tool_calls"),
+    ],
+    completed: [["call_fw", { location: "Miami" }]],
+  },
+  {
+    server: "Cerebras calls with a null index",
+    source:
+      "types only: @cerebras/cerebras_cloud_sdk 1.92.0 ChatChunkResponse.Choice.Delta.ToolCall has " +
+      "`index?: number | null`, `id?: string | null`, and `type: 'function'`",
+    events: [
+      compatible([{ ...weather("call_cb", '{"location":'), index: null }]),
+      compatible([{ index: null, id: null, type: "function", function: { arguments: '"Miami"}' } }]),
+      compatible([], "tool_calls"),
+    ],
+    completed: [["call_cb", { location: "Miami" }]],
+  },
+  {
+    server: "LiteLLM calls numbered from 0 in every chunk",
+    source:
+      "litellm/types/utils.py lines 1709-1727 at 5da7b23: a missing index becomes 0, 1, ... within each chunk, " +
+      "and a missing type becomes function, so one whole call per chunk arrives as index 0 with a new id",
+    events: [
+      compatible([{ index: 0, ...weather("call_miami", '{"location":"Miami"}') }]),
+      compatible([{ index: 0, ...weather("call_paris", '{"location":"Paris"}') }]),
+      compatible([], "tool_calls"),
+    ],
+    completed: [
+      ["call_miami", { location: "Miami" }],
+      ["call_paris", { location: "Paris" }],
+    ],
+  },
+]) {
+  test(`Chat Completions SDK reads ${server}`, async () => {
+    assert.deepEqual(await readCompatible(events), completed);
+  });
+}
+
+for (const { server, events, message } of [
+  {
+    server: "a Gemini call with an empty id and no index",
+    source:
+      "id \"\" with no index reported for gemini-2.5-pro-exp-03-25 in https://discuss.ai.google.dev/t/77073",
+    events: [compatible([weather("", '{"location":"Miami"}')], "stop")],
+    message: /missing its id/,
+  },
+  {
+    server: "a LiteLLM index reused before the earlier call is complete",
+    source:
+      "LiteLLM's per-chunk index (utils.py lines 1709-1727 at 5da7b23) applied to an upstream that starts a call before the previous one's JSON closes",
+    events: [
+      compatible([{ index: 0, ...weather("call_miami", '{"location":') }]),
+      compatible([{ index: 0, ...weather("call_paris", '"Paris"}') }]),
+      compatible([], "tool_calls"),
+    ],
+    message: /id changed from call_miami to call_paris/,
+  },
+  {
+    server: "a Fireworks continuation while two calls are open",
+    source: "Fireworks' index-less delta schema with an id-less continuation while two calls are incomplete",
+    events: [
+      compatible([weather("call_miami", '{"location":'), weather("call_paris", '{"location":')]),
+      compatible([{ id: null, type: "function", function: { name: null, arguments: '"Miami"}' } }]),
+      compatible([], "tool_calls"),
+    ],
+    message: /no index or id while calls call_miami, call_paris are open/,
+  },
+]) {
+  test(`Chat Completions SDK fails closed on ${server}`, async () => {
+    await assert.rejects(readCompatible(events), (error) => {
+      assert.equal(error.code, "INTEGRATION_ERROR");
+      assert.match(error.message, message);
+      return true;
+    });
+  });
+}
+
 for (const mode of [
   "length",
   "content_filter",
