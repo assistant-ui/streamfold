@@ -169,7 +169,8 @@ test("a pool from another copy of the package is accepted", async () => {
     index: 0,
     delta: { type: "input_json_delta", partial_json: '{"city":"Paris"}' },
   });
-  const [complete] = stream.pushAll({ type: "content_block_stop", index: 0 });
+  stream.pushAll({ type: "content_block_stop", index: 0 });
+  const [complete] = stream.pushAll({ type: "message_delta", delta: { stop_reason: "tool_use" } });
   assert.deepEqual(complete.value, { city: "Paris" });
 });
 
@@ -186,7 +187,7 @@ test("a non-function onDiagnostic fails the managed reader before it reads an ev
     async () => {
       for await (const _ of readStructured(events, { integration: anthropic, onDiagnostic: "log" }));
     },
-    invalid("anthropic", diagnosticIssue('"log"')),
+    invalid(undefined, diagnosticIssue('"log"')),
   );
   assert.equal(pulled, false);
 });

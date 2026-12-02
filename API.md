@@ -1384,8 +1384,8 @@ run Streamfold in a runtime with WebAssembly support.
 
 `onDiagnostic` is optional; nothing is logged by default. A built-in
 integration throws `INVALID_OPTIONS` when it is created with an `onDiagnostic`
-that isn't a function or `undefined`, including one passed to `readStructured`
-beside `integration`. Diagnostics include
+that isn't a function or `undefined`. `readStructured` rejects one passed beside
+`integration` itself, before it creates the integration. Diagnostics include
 `code`, `message`, `adapter`, and relevant event/call context:
 
 - `NO_TOOL_EVENTS`: emitted once at `finish()` after events were consumed but
