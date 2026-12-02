@@ -101,11 +101,18 @@ Import the adapter matching your decoded event stream:
 | Vercel AI SDK | `streamfold/vercel-ai` |
 | OpenAI Responses | `openAI` from `streamfold/openai` |
 | OpenAI Chat Completions (since 0.1.20) | `openAIChatCompletions` from `streamfold/openai` |
+| OpenAI Agents Runner (since 0.1.22) | `streamfold/openai-agents` |
+| OpenRouter chat (since 0.1.22) | `streamfold/openrouter` |
+| Mistral `chat.stream` (since 0.1.22) | `mistralChat` from `streamfold/mistral` |
+| Mistral Conversations (since 0.1.22) | `mistralConversations` from `streamfold/mistral` |
 | Anthropic Messages | `streamfold/anthropic` |
 | Cohere v2 Chat (since 0.1.15) | `streamfold/cohere` |
 | Amazon Bedrock ConverseStream (since 0.1.15) | `streamfold/bedrock` |
 | Gemini Interactions | `streamfold/gemini` |
 | LangChain message chunks | `streamfold/langchain` |
+| LangChain stream events (since 0.1.22) | `langchainStreamEvents` from `streamfold/langchain` |
+| Pi native events (since 0.1.22) | `streamfold/pi` |
+| Strands Agents (since 0.1.22) | `streamfold/strands` |
 | AG-UI events | `streamfold/ag-ui` |
 
 Chat Completions requires its named `openAIChatCompletions` factory. The

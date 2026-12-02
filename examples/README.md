@@ -63,11 +63,12 @@ Disabling is synchronous and idempotent, prevents pending initialization from
 registering later, and leaves existing parsers and other registrations intact.
 A cancelled initialization resolves to `false`; a later call can re-enable it.
 
-## OpenAI Agents Runner (unreleased)
+## OpenAI Agents Runner
 
 The [Runner example](./openai-agents.mjs) streams immutable argument previews
-and prints the Runner's final output. Its local weather tool returns an example
-forecast. With `OPENAI_API_KEY` and `OPENAI_MODEL` set, run
+and prints the Runner's final output. It requires `streamfold/openai-agents`
+from Streamfold 0.1.22 or newer; 0.1.21 and earlier lack it. Its local weather
+tool returns an example forecast. With `OPENAI_API_KEY` and `OPENAI_MODEL` set, run
 `node examples/openai-agents.mjs`. Ctrl+C cancels both the request and the reader.
 
 Run `node --test examples/openai-agents.test.mjs` for the credential-free version.
@@ -87,8 +88,8 @@ With LangGraph 1.3.0 or newer, use `graph.streamEvents(input, { version: "v3" })
 Its `run.messages` already yields one handle per model call, and each tool call
 ends with its own `content-block-finish`, so arguments complete when the model
 finishes them instead of when the graph ends. `readRunToolInputs` reads every
-handle at the same time with `langchainStreamEvents`, which is unreleased: use
-the candidate package from this checkout.
+handle at the same time with `langchainStreamEvents`, which requires Streamfold
+0.1.22 or newer.
 
 ```js
 import { readRunToolInputs } from "./langgraph.mjs";
@@ -273,9 +274,9 @@ subgraph parts, an `error` part, each `end` status and `data: null`, the
 deprecated `messages` mode, early exit, and abort. `pnpm typecheck` checks the example against the SDK's `runs.stream`
 types. No LangGraph server was run.
 
-## Pi native events (unreleased)
+## Pi native events
 
-Use the candidate package from this checkout. Streamfold 0.1.21 lacks
+This requires Streamfold 0.1.22 or newer; 0.1.21 and earlier lack
 `streamfold/pi`. With the pinned Pi AI 1.6.0 SDK, pass a function that opens one assistant
 message stream. The example shares an abort signal with the provider and
 closes the request when you leave the loop early.
@@ -344,8 +345,8 @@ model writes them. `update.id` is the `mcp_call` item ID. OpenAI runs that tool,
 so a `complete` update means the arguments are final, not that the call
 succeeded. A failed remote call keeps its completed arguments and the reader
 continues. Read `status`, `output`, and `error` from the final `mcp_call` item
-in your own response handler. This needs a build containing this change;
-Streamfold 0.1.21 ignores `mcp_call` items.
+in your own response handler. This needs Streamfold 0.1.22 or newer; 0.1.21
+and earlier ignore `mcp_call` items.
 
 Run `node --test examples/openai.test.mjs` without credentials for fragmented SSE
 decoding, concurrent calls, remote MCP calls mixed with function calls,
@@ -409,7 +410,8 @@ Protocol reference: [OpenAI Chat Completions streaming events](https://developer
 
 From this checkout, run `node --test examples/openrouter.test.mjs` to feed
 offline SSE responses through the native SDK and [readToolInputs](./openrouter.mjs).
-The example uses the unreleased `streamfold/openrouter` subpath.
+The example uses the `streamfold/openrouter` subpath, which requires Streamfold
+0.1.22 or newer.
 
 For an application request, set `OPENROUTER_API_KEY` and `OPENROUTER_MODEL`
 to your key and a model that supports function tools.
@@ -526,7 +528,7 @@ For vLLM, SGLang, llama.cpp `llama-server`, Ollama, LiteLLM, DeepSeek,
 Moonshot/Kimi, Qwen/DashScope, LM Studio, and Azure OpenAI, use the `openai`
 SDK with the server's `baseURL` and the same loop. SGLang, vLLM's `pythonic`
 parser, Qwen's `id: ""` chunks, Qwen-Omni's `arguments: null`, and LM Studio's
-`id: null` chunks need the release after 0.1.21.
+`id: null` chunks need Streamfold 0.1.22 or newer.
 
 `@azure-rest/ai-inference` doesn't decode streams. Parse its SSE messages until
 `[DONE]` and pass the chunks on:
@@ -780,8 +782,8 @@ not part of the test or release scripts.
 
 ## Mistral chat
 
-The unreleased `streamfold/mistral` entry accepts the stream returned by
-`client.chat.stream`. Use it from this checkout or its packed tarball.
+The `streamfold/mistral` entry accepts the stream returned by
+`client.chat.stream`. It requires Streamfold 0.1.22 or newer.
 The following example runs alongside [mistral-chat.mjs](./mistral-chat.mjs)
 with `@mistralai/mistralai@3.4.0`, a tool-capable `MISTRAL_MODEL`, and
 `MISTRAL_API_KEY`.
@@ -812,7 +814,7 @@ the SDK decoder, including a stalled body read cancelled by the caller.
 
 ## Mistral conversations
 
-The unreleased `mistralConversations` export from `streamfold/mistral` reads
+The `mistralConversations` export from `streamfold/mistral` (since 0.1.22) reads
 the streams returned by `client.beta.conversations.startStream`,
 `appendStream`, and `restartStream`. `mistralChat` gives no updates for these
 frames. The following example runs alongside

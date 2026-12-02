@@ -15,28 +15,30 @@ version.
 ## Event adapters
 
 Nine adapter subpaths shipped by Streamfold 0.1.19. The additional Chat
-Completions export requires 0.1.20 or newer. The seven new entries (Pi, OpenAI Agents, OpenRouter, Mistral chat,
-Mistral Conversations, LangChain stream events, and Strands Agents) are unreleased and absent from 0.1.21. SDKs remain application dependencies.
+Completions export requires 0.1.20 or newer. The seven new entries (Pi, OpenAI
+Agents, OpenRouter, Mistral chat, Mistral Conversations, LangChain stream
+events, and Strands Agents) require 0.1.22 or newer; 0.1.21 and earlier lack
+them. SDKs remain application dependencies.
 
 | Event source | Import | SDK tested | Evidence |
 | --- | --- | --- | --- |
 | assistant-stream chunks | `streamfold/assistant-ui` | `assistant-stream` 0.3.54 | Partial-value and field-state conformance; event/lifecycle fixtures; production demo |
 | Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.166 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, skipped text-encoded inputs (also through `DefaultChatTransport`), and failure tests |
-| Mistral `chat.stream` | `streamfold/mistral` (`mistralChat`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder, interleaved IDs, whole argument objects, truncation, stalled reader cancellation |
-| Mistral Conversations `startStream`, `appendStream`, `restartStream` | `streamfold/mistral` (`mistralConversations`, unreleased) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder for all three methods, interleaved parallel calls, the SDK's `UNKNOWN` fallback, error events, EOF before `conversation.response.done`, stalled reader cancellation, SDK types |
+| Mistral `chat.stream` | `streamfold/mistral` (`mistralChat`, since 0.1.22) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder, interleaved IDs, whole argument objects, truncation, stalled reader cancellation |
+| Mistral Conversations `startStream`, `appendStream`, `restartStream` | `streamfold/mistral` (`mistralConversations`, since 0.1.22) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder for all three methods, interleaved parallel calls, the SDK's `UNKNOWN` fallback, error events, EOF before `conversation.response.done`, stalled reader cancellation, SDK types |
 | OpenAI Responses | `streamfold/openai` (`openAI`) | `openai` 7.47.0 | Real SDK SSE decoder with synthetic responses, remote MCP calls, failures, and incomplete endings |
 | OpenAI Chat Completions | `streamfold/openai` (`openAIChatCompletions`, since 0.1.20) | `openai` 7.47.0 | 21 focused protocol/SDK tests, 8 packed-package SDK tests, Chrome smoke |
-| Hugging Face `chatCompletionStream` | `streamfold/openai` (`openAIChatCompletions`; `id: null` continuation chunks need #234, unreleased) | `@huggingface/inference` 4.13.33 source read, not installed or run | Chat Completions handler tests for `id: null` and `id: ""` continuation chunks; no Hugging Face SDK, router, or provider test |
-| OpenAI Agents Runner (unreleased) | `streamfold/openai-agents` (`openAIAgents`) | `@openai/agents` 0.22.0, `openai` 7.47.0 | Offline Runner and HTTP SSE decoders, handoff across turns, failure, cancellation and final output |
-| OpenRouter chat | `streamfold/openrouter` (`openRouter`, unreleased) | `@openrouter/sdk` 1.5.137 (pinned), 1.5.141 (separate fixture run) | Native `chat.send` SSE decoder, interleaved calls, error chunks, length truncation, pending-read cancellation |
+| Hugging Face `chatCompletionStream` | `streamfold/openai` (`openAIChatCompletions`; `id: null` continuation chunks need 0.1.22 or newer, #234) | `@huggingface/inference` 4.13.33 source read, not installed or run | Chat Completions handler tests for `id: null` and `id: ""` continuation chunks; no Hugging Face SDK, router, or provider test |
+| OpenAI Agents Runner | `streamfold/openai-agents` (`openAIAgents`, since 0.1.22) | `@openai/agents` 0.22.0, `openai` 7.47.0 | Offline Runner and HTTP SSE decoders, handoff across turns, failure, cancellation and final output |
+| OpenRouter chat | `streamfold/openrouter` (`openRouter`, since 0.1.22) | `@openrouter/sdk` 1.5.137 (pinned), 1.5.141 (separate fixture run) | Native `chat.send` SSE decoder, interleaved calls, error chunks, length truncation, pending-read cancellation |
 | Anthropic Messages and beta Messages | `streamfold/anthropic` | `@anthropic-ai/sdk` 1.14.0 | Real SDK stream decoding, initial inputs, JSON deltas, server tools, beta MCP tool inputs, and `toolRunner` turns |
 | Cohere v2 Chat | `streamfold/cohere` | `cohere-ai` 8.3.1 | Real SDK SSE decoder, camelCase conversion, interleaved calls, no-argument calls, terminal failures |
 | Amazon Bedrock ConverseStream | `streamfold/bedrock` | `@aws-sdk/client-bedrock-runtime` 3.1161.0 | Real SDK event-stream serialization/deserialization through an injected request handler, including tool blocks without input deltas |
 | Gemini Interactions | `streamfold/gemini` | `@google/genai` 3.6.1 (pinned) | Real SDK Interactions SSE decoder, streamed arguments and terminal outcomes, automatic continuation across two synthetic hops |
 | LangChain message chunks | `streamfold/langchain` | `@langchain/core` 1.4.1 | Real `AIMessageChunk`/`convertToChunk` objects, indexed and unindexed arguments |
-| LangChain stream events (`ChatModelStreamEvent`) | `streamfold/langchain` (`langchainStreamEvents`, unreleased) | `@langchain/core` 1.4.1 (pinned), 1.5.1 (separate run); `@langchain/langgraph` 1.7.5 | Real v3 graphs with scripted chat models: core-converted slices, native snapshot and `error` events, `invalid_tool_call`, parallel handles, a model that throws, whole messages, abort, early exit |
-| Pi native `AssistantMessageEvent` | `streamfold/pi` (unreleased) | `@earendil-works/pi-ai` 1.6.0 (pinned) | Offline OpenAI Chat, Anthropic Messages, and Google Gemini GenerateContent decoders, SDK types, split and complete inputs, cancellation |
-| Strands Agents `agent.stream()` and model streams | `streamfold/strands` (`strands`, unreleased) | `@strands-agents/sdk` 1.27.0 (pinned) | Offline `Agent` with a scripted model: sequential calls, text, retried and failed model calls, length stops, overlapping blocks, early return and abort, SDK types |
+| LangChain stream events (`ChatModelStreamEvent`) | `streamfold/langchain` (`langchainStreamEvents`, since 0.1.22) | `@langchain/core` 1.4.1 (pinned), 1.5.1 (separate run); `@langchain/langgraph` 1.7.5 | Real v3 graphs with scripted chat models: core-converted slices, native snapshot and `error` events, `invalid_tool_call`, parallel handles, a model that throws, whole messages, abort, early exit |
+| Pi native `AssistantMessageEvent` | `streamfold/pi` (since 0.1.22) | `@earendil-works/pi-ai` 1.6.0 (pinned) | Offline OpenAI Chat, Anthropic Messages, and Google Gemini GenerateContent decoders, SDK types, split and complete inputs, cancellation |
+| Strands Agents `agent.stream()` and model streams | `streamfold/strands` (`strands`, since 0.1.22) | `@strands-agents/sdk` 1.27.0 (pinned) | Offline `Agent` with a scripted model: sequential calls, text, retried and failed model calls, length stops, overlapping blocks, early return and abort, SDK types |
 | AG-UI tool argument events | `streamfold/ag-ui` | `@ag-ui/client` and `@ag-ui/core` 1.0.5 | Real client SSE decoding, compact chunk normalization, interleaved and no-argument calls, terminal errors, local HTTP cancellation, and SDK types |
 
 With Pi AI 1.6.0, Gemini's native `google-generative-ai` decoder turns each
@@ -169,10 +171,10 @@ Hugging Face's `chatCompletionStream` works through `openAIChatCompletions`. Fro
 installing it, the SDK parses each SSE `data` line and yields it unchanged,
 stops at `[DONE]`, and throws on a chunk with an `error` field. Its types
 (`@huggingface/tasks` 0.22.32) declare each tool call delta's `id` as a string,
-but a provider's `id: null` reaches the reader as sent. Since #234, SGLang's
-`id: null` continuation chunks keep the call's first ID; Streamfold 0.1.21
-rejects them. A call whose chunks all carry `id: ""` still fails closed with
-`INTEGRATION_ERROR` at its first chunk; no provider is known to send that.
+but a provider's `id: null` reaches the reader as sent. Since 0.1.22 (#234),
+SGLang's `id: null` continuation chunks keep the call's first ID; 0.1.21 and
+earlier reject them. A call whose chunks all carry `id: ""` still fails closed
+with `INTEGRATION_ERROR` at its first chunk; no provider is known to send that.
 Returning from the SDK's stream releases its reader without closing the
 response body, so pass `signal` in the request options and abort it on exit.
 No Hugging Face SDK, router, or provider was run.
@@ -210,8 +212,8 @@ incremental string parsing.
 
 Checked on 2026-12-01 with offline fixtures through `openai` 7.47.0's
 `chat.completions.create({ stream: true })` decoder. No server was called, and
-no fixture is a recorded response; each one names its source. Streamfold reads
-these shapes from a build containing this change, not from 0.1.21. The
+no fixture is a recorded response; each one names its source. Streamfold 0.1.22
+and newer read these shapes; 0.1.21 and earlier do not. The
 [API reference](API.md#built-in-sdk-adapters) lists the rules.
 
 | Server | Shape | Source | Result |
@@ -291,9 +293,9 @@ server was called. Snippets are in
 
 Read these with `openAIChatCompletions` from `streamfold/openai`. Servers are
 reached through the `openai` SDK with a `baseURL`, and each fixture runs through
-`openai` 7.47.0's real decoder. Rows marked **next release** work on main and
-fail on 0.1.21 with `INTEGRATION_ERROR` ("tool id changed" or "tool type
-changed") or `INVALID_CHUNK`.
+`openai` 7.47.0's real decoder. Rows marked **0.1.22** need Streamfold 0.1.22 or
+newer; 0.1.21 and earlier fail with `INTEGRATION_ERROR` ("tool id changed" or
+"tool type changed") or `INVALID_CHUNK`.
 
 | Provider or server | Stream detail the fixture covers | Result |
 | --- | --- | --- |
@@ -303,17 +305,17 @@ changed") or `INVALID_CHUNK`.
 | Writer (`writer-sdk`, `client.chat.chat`) | Writer fields such as `graph_data` in the delta | Works |
 | vLLM `qwen3_coder`, `qwen3_xml`, `granite`, `mistral`, `kimi_k2`, `llama3_json`, `hermes`, `deepseek_v3`, gpt-oss (`openai`) | Name first, then arguments. `llama3_json` puts the whole arguments in the finish chunk; `hermes` and `deepseek_v3` can send the name and the first arguments as two entries in one chunk | Works |
 | vLLM with `tool_choice: "required"` or a named tool | `name: null` continuations; a named tool finishes with `stop` | Works |
-| vLLM `pythonic` | `id: null` continuations | **Next release** |
-| SGLang | `id: null` and `name: null` continuations, then a separate finish frame | **Next release** |
+| vLLM `pythonic` | `id: null` continuations | **0.1.22** |
+| SGLang | `id: null` and `name: null` continuations, then a separate finish frame | **0.1.22** |
 | llama.cpp `llama-server` | id and name repeated when the parsed name grows; usage chunk | Works |
 | Ollama `/v1` | Each call whole in one chunk | Works |
 | LiteLLM proxy | `type` on every chunk | Works |
 | DeepSeek | id, type, and name on the first chunk only | Works |
 | Moonshot/Kimi | `weather:0` ids; a `builtin_function` call sent in one chunk is skipped | Works |
-| Qwen/DashScope compatible mode | `id: ""` continuations | **Next release** |
-| Qwen-Omni | Audio chunks and the same id on every chunk. Its docs show `arguments=None` on the first chunk, which can't be told apart from an omitted field | Works when omitted; `null` needs the **next release** |
+| Qwen/DashScope compatible mode | `id: ""` continuations | **0.1.22** |
+| Qwen-Omni | Audio chunks and the same id on every chunk. Its docs show `arguments=None` on the first chunk, which can't be told apart from an omitted field | Works when omitted; `null` needs **0.1.22** |
 | LM Studio | A raw capture with `type` on continuations | Works |
-| LM Studio | `id: null` and `type: null` continuations, as its docs print them | **Next release** |
+| LM Studio | `id: null` and `type: null` continuations, as its docs print them | **0.1.22** |
 | Azure OpenAI | A prompt-filter chunk with empty `choices`; annotation chunks after the finish | Works |
 | Azure AI Inference (`@azure-rest/ai-inference`) | The SDK doesn't decode streams; parse its `createSseStream` messages until `[DONE]` | Works |
 
@@ -324,7 +326,7 @@ They aren't devDependencies here.
 Streams whose tool calls have no `index`, from Cerebras, Fireworks, or
 Gemini's OpenAI-compatible endpoint, are covered in
 [OpenAI-compatible tool calls without an index](#openai-compatible-tool-calls-without-an-index);
-they also need the next release.
+they also need 0.1.22 or newer.
 
 Current limits:
 
@@ -375,8 +377,8 @@ Raw `env.AI.run(model, { stream: true })` output isn't Chat Completions chunks.
 Of its three formats, the native `response`/`tool_calls` frames and the
 Anthropic events from Claude models give `openAIChatCompletions` no error, no
 tool input, and a `NO_TOOL_EVENTS` diagnostic. The OpenAI-style frames fail
-with `INTEGRATION_ERROR`, because they never send a `finish_reason`; 0.1.21
-fails one chunk earlier, on a final tool call with no `index`.
+with `INTEGRATION_ERROR`, because they never send a `finish_reason`; 0.1.21 and
+earlier fail one chunk earlier, on a final tool call with no `index`.
 
 Use an AI SDK provider instead and read `streamText().fullStream` with
 `vercelAI`:

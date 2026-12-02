@@ -1,6 +1,6 @@
 # Finalize Mistral Conversations calls at response done
 
-Status: proposed for the unreleased adapter, 2026-11-30.
+Status: proposed for the 0.1.22 adapter, 2026-11-30.
 
 ## Problem and scope
 

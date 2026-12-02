@@ -1,6 +1,6 @@
 # Decode Mistral chat tool calls
 
-Status: proposed for the unreleased adapter.
+Status: proposed for the 0.1.22 adapter.
 
 ## Problem and scope
 
