@@ -6,7 +6,9 @@ const DEPTH_MASK = 0x00ff_ffff;
 const COMPLETE_FLAG = 1 << 24;
 const IN_STRING_FLAG = 1 << 25;
 const PENDING_FLAG = 1 << 26;
+const RELEASE_FLAG = 1 << 27;
 const ERROR_SHIFT = 28;
+const OUT_OF_MEMORY = 9;
 const PATCH_SET_OBJECT = 0;
 const PATCH_SET_ARRAY = 1;
 const PATCH_SET_STRING = 2;
@@ -164,8 +166,16 @@ const describeParserError = ({ wasm, handle, maxBytes, maxDepth }, code, offset)
       `Structured stream exceeds maxDepth (${maxDepth}) at ${offset}`,
     );
   }
+  if (code === OUT_OF_MEMORY) return outOfMemoryError(wasm, offset);
   return new SyntaxError(`Rust parser failed with error code ${code}`);
 };
+
+const MiB = 1024 * 1024;
+
+const outOfMemoryError = (wasm, offset) =>
+  new RangeError(
+    `Streamfold ran out of WebAssembly memory at byte ${offset} of this stream. All streams in a process share one WebAssembly memory, which grows to at most 4 GiB and is now ${Math.round(wasm.memory.buffer.byteLength / MiB)} MiB. This stream has stopped; other streams continue. Finish, abort, or dispose streams you no longer need, or lower \`maxBytes\` or \`maxActiveStreams\`.`,
+  );
 
 const parserErrorCodes = [
   "PARSER_ERROR",
@@ -177,6 +187,7 @@ const parserErrorCodes = [
   "INVALID_JSON",
   "MAX_BYTES_EXCEEDED",
   "MAX_DEPTH_EXCEEDED",
+  "WASM_OUT_OF_MEMORY",
 ];
 
 const parserError = (
@@ -442,7 +453,11 @@ export const createWasmParser = ({ maxBytes, maxDepth }) => {
   const target = getRuntime();
   const { wasm } = target;
   const handle = callWasm(target, wasm.streamfold_parser_new, maxDepth, maxBytes);
-  if (handle === 0) throw new Error("Unable to allocate the Rust parser");
+  if (handle === 0) {
+    throw streamError(outOfMemoryError(wasm, 0), "WASM_OUT_OF_MEMORY", {
+      byteOffset: 0,
+    });
+  }
   return {
     runtime: target,
     wasm,
@@ -475,13 +490,16 @@ const pushChunk = (parser, chunk) => {
   // UTF-8 takes one to three bytes per UTF-16 code unit. Reserving the lower
   // bound first, and three bytes only for what did not fit, keeps ASCII input
   // from claiming three times its size in Wasm memory, which never shrinks.
-  let pointer = wasm.streamfold_parser_input(handle, chunk.length);
+  // Pointers above 2 GiB come back from Wasm as negative numbers.
+  let pointer = wasm.streamfold_parser_input(handle, chunk.length) >>> 0;
+  if (pointer === 0) throw parserError(parser, OUT_OF_MEMORY, bytesSeen);
   let { read, written } = encoder.encodeInto(
     chunk, new Uint8Array(wasm.memory.buffer, pointer, chunk.length),
   );
   if (read < chunk.length) {
     const capacity = Math.min(written + (chunk.length - read) * 3, remaining);
-    pointer = wasm.streamfold_parser_input(handle, capacity);
+    pointer = wasm.streamfold_parser_input(handle, capacity) >>> 0;
+    if (pointer === 0) throw parserError(parser, OUT_OF_MEMORY, bytesSeen);
     const rest = encoder.encodeInto(chunk.slice(read), new Uint8Array(
       wasm.memory.buffer, pointer + written, capacity - written,
     ));
@@ -502,7 +520,15 @@ const pushChunk = (parser, chunk) => {
     encoded = wasm.streamfold_parser_resume(handle);
   }
   const state = readState(parser, encoded);
-  return { state, changes: patchesOf(readBatch(parser, complete, batches)) };
+  const changes = patchesOf(readBatch(parser, complete, batches));
+  releasePatches(parser, encoded);
+  return { state, changes };
+};
+
+// A long string's patch can be several times its input. It is freed once read
+// rather than at the next push, which an unfinished stream may never make.
+const releasePatches = ({ wasm, handle }, encoded) => {
+  if ((encoded & RELEASE_FLAG) !== 0) wasm.streamfold_parser_release_patches(handle);
 };
 
 export const pushWasmParser = (parser, chunk) => {
@@ -533,8 +559,10 @@ const finishParser = (parser) => {
     changes.push(...pushChunk(parser, parser.pendingHighSurrogate).changes);
     parser.pendingHighSurrogate = "";
   }
-  const state = readState(parser, wasm.streamfold_parser_finish(handle));
+  const encoded = wasm.streamfold_parser_finish(handle);
+  const state = readState(parser, encoded);
   changes.push(...readPatches(parser));
+  releasePatches(parser, encoded);
   return { state, changes };
 };
 
