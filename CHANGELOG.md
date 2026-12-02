@@ -17,6 +17,15 @@
   a continuation status (the `cause` carries the `continuation_token`), and an
   `interaction.completed` with status `queued` or an unrecognized status,
   which previously completed pending calls.
+- Skip Anthropic server tool input, such as a web search, in `langchain()`.
+  `@langchain/anthropic` sends it as tool call chunks with an index and no
+  `id`, marked only by a `server_tool_use` content block at that index. Each
+  chunk was reported as `UNMATCHED_TOOL_EVENT`. When one reader read several
+  model calls, the input went to the call an earlier model call left at the
+  same index: the read failed with `TRAILING_DATA` against that call, or a
+  call with no arguments completed with the server tool's input. Complete and
+  cut-off server input are both skipped now. With `outputVersion: "v1"` the
+  chunks are still reported as unmatched.
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
@@ -103,7 +112,9 @@
   `NO_TOOL_EVENTS` diagnostic. `tool-call-delta` slices append; `block-delta`
   snapshots append what they add and fail when they rewrite earlier text. A
   call completes at its `content-block-finish`. `invalid_tool_call`, an `error`
-  event, and a call left open at `message-finish` or EOF fail the read. The
+  event, and a call left open at `message-finish` or EOF fail the read. Server
+  tool call blocks are skipped, including one that finishes as
+  `invalid_tool_call` because its input was cut off at `max_tokens`. The
   LangGraph example adds `readRunToolInputs`, which reads every model call of a
   v3 run at the same time. Integration errors from these events now report
   their `eventType`.

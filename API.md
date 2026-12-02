@@ -715,6 +715,15 @@ the SDK. Any received non-whitespace argument text must form valid JSON;
 incomplete or malformed arguments still fail. This applies to indexed calls and
 calls correlated only by ID.
 
+Anthropic server tool calls, such as web search, are ignored. LangChain gives a
+`server_tool_use` block a content block at its `index` but no tool call chunk;
+its input then arrives as chunks with that index and no `id`. Those chunks are
+skipped, complete or cut off at `max_tokens`, until a new `id` takes the index.
+A call that an earlier model call left at that index is finished first, as
+when a new `id` takes it. With `outputVersion: "v1"`, LangChain converts the
+`server_tool_use` block, so these chunks are still reported as
+`UNMATCHED_TOOL_EVENT`.
+
 Use one LangChain integration per model call. LangGraph's
 `streamMode: "messages"` interleaves the calls of parallel nodes, which can all
 use index 0; [`examples/langgraph.mjs`](examples/langgraph.mjs) routes each
@@ -767,7 +776,9 @@ reads them at the same time. LangGraph's `run.messages` needs
   every pending call. An `error` event's `message` becomes the error message,
   and the event is its `cause`. Previously emitted completions are not
   retracted.
-- Text, reasoning, usage, and server tool call blocks are ignored.
+- Text, reasoning, usage, and server tool call blocks are ignored. A server
+  tool call whose input was cut off, for example at `max_tokens`, finishes as
+  `invalid_tool_call`; it is ignored too.
 
 The `@langchain/core` releases checked, a sample from 1.1.43 through 1.5.1,
 finish a call with no argument text as `invalid_tool_call`, and with 1.4.1 and
