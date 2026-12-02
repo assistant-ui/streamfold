@@ -321,6 +321,11 @@ The Groq, Together, and Writer fixtures also passed through `groq-sdk` 1.6.0,
 `together-ai` 1.3.0, and `writer-sdk` 3.0.0's own decoders in a scratch install.
 They aren't devDependencies here.
 
+Streams whose tool calls have no `index`, from Cerebras, Fireworks, or
+Gemini's OpenAI-compatible endpoint, are covered in
+[OpenAI-compatible tool calls without an index](#openai-compatible-tool-calls-without-an-index);
+they also need the next release.
+
 Current limits:
 
 - A `finish_reason` other than `stop` or `tool_calls` fails the read. That
@@ -331,10 +336,6 @@ Current limits:
 - A Kimi `builtin_function` call split across chunks fails with
   `INTEGRATION_ERROR`: a later fragment has no `type`, so it can't be told
   apart from a function call that lost its first chunk.
-- A tool call without an `index` fails with `INTEGRATION_ERROR`. Cerebras's
-  types make `index` optional. Gemini's OpenAI-compatible endpoint and
-  Fireworks are left out of this table until #249, which handles those
-  streams, lands.
 
 ### Anthropic on Bedrock and Vertex AI
 
@@ -359,8 +360,9 @@ without validating it, so a block can close with cut-off or invalid JSON
 Through `@anthropic-ai/sdk` 1.14.0's decoder:
 
 - Input cut off at `max_tokens` fails the read with `INCOMPLETE_JSON` at
-  `content_block_stop`, and invalid input fails with `INVALID_JSON` at the
-  `content_block_delta` that broke it. `error.id` is the call's id.
+  the `message_delta` after its `content_block_stop`, and invalid input fails
+  with `INVALID_JSON` at the `content_block_delta` that broke it. `error.id` is
+  the call's id.
 - The error doesn't carry the raw text, which Anthropic suggests sending back
   as `{"INVALID_JSON": "<raw text>"}` in an `is_error` tool result. Keep it
   yourself as the events pass; the example shows how.
@@ -373,7 +375,8 @@ Raw `env.AI.run(model, { stream: true })` output isn't Chat Completions chunks.
 Of its three formats, the native `response`/`tool_calls` frames and the
 Anthropic events from Claude models give `openAIChatCompletions` no error, no
 tool input, and a `NO_TOOL_EVENTS` diagnostic. The OpenAI-style frames fail
-with `INTEGRATION_ERROR`, because their final tool call has no `index`.
+with `INTEGRATION_ERROR`, because they never send a `finish_reason`; 0.1.21
+fails one chunk earlier, on a final tool call with no `index`.
 
 Use an AI SDK provider instead and read `streamText().fullStream` with
 `vercelAI`:

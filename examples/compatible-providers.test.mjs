@@ -106,7 +106,7 @@ test("Anthropic fine-grained streaming: input cut off at max_tokens fails with I
   const { updates, error } = await collect(keepRawInputs(source, rawInputs), { integration: anthropic });
   assert.equal(error?.code, "INCOMPLETE_JSON");
   assert.equal(error.id, "toolu_poem");
-  assert.equal(error.eventType, "content_block_stop");
+  assert.equal(error.eventType, "message_delta");
   assert.deepEqual(completions(updates), []);
   assert.deepEqual(updates.at(-1).partialValue, { filename: "poem.txt", text: "Roses are" });
   assert.ok(!JSON.stringify({ ...error, message: error.message }).includes("Roses"));
@@ -606,7 +606,7 @@ const workersAI = {
 test("Workers AI: raw env.AI.run frames aren't Chat Completions chunks", async () => {
   for (const [format, expected] of [
     ["native", { diagnostics: ["NO_TOOL_EVENTS"] }],
-    ["hybrid", { code: "INTEGRATION_ERROR", message: /tool\.index/ }],
+    ["hybrid", { code: "INTEGRATION_ERROR", message: /ended before finish_reason/ }],
     ["anthropic", { diagnostics: ["NO_TOOL_EVENTS"] }],
   ]) {
     const diagnostics = [];
