@@ -494,17 +494,17 @@ composable integration value:
 | --- | --- |
 | `streamfold/assistant-ui` | `assistantUI` |
 | `streamfold/vercel-ai` | `vercelAI` |
-| `streamfold/mistral` | `mistralChat` (chat.stream, unreleased), `mistralConversations` (Conversations streams, unreleased) |
+| `streamfold/mistral` (since 0.1.22) | `mistralChat` (chat.stream), `mistralConversations` (Conversations streams) |
 | `streamfold/openai` | `openAI` (Responses), `openAIChatCompletions` (Chat Completions) |
-| `streamfold/openai-agents` (unreleased) | `openAIAgents` (Runner) |
-| `streamfold/openrouter` (unreleased) | `openRouter` (native streaming `chat.send`) |
+| `streamfold/openai-agents` (since 0.1.22) | `openAIAgents` (Runner) |
+| `streamfold/openrouter` (since 0.1.22) | `openRouter` (native streaming `chat.send`) |
 | `streamfold/anthropic` | `anthropic` |
 | `streamfold/cohere` | `cohere` |
 | `streamfold/bedrock` | `bedrock` |
 | `streamfold/gemini` | `gemini` |
-| `streamfold/langchain` | `langchain` (message chunks), `langchainStreamEvents` (stream events, unreleased) |
-| `streamfold/pi` (unreleased) | `pi` |
-| `streamfold/strands` (unreleased) | `strands` (Strands Agents) |
+| `streamfold/langchain` | `langchain` (message chunks), `langchainStreamEvents` (stream events, since 0.1.22) |
+| `streamfold/pi` (since 0.1.22) | `pi` |
+| `streamfold/strands` (since 0.1.22) | `strands` (Strands Agents) |
 | `streamfold/ag-ui` | `agUI` |
 
 Many SDKs and servers need no adapter of their own. Groq, Together, Writer,
@@ -575,9 +575,9 @@ A call completes when the stream moves on from it, not at its own
 `fallback`, at the `message_delta` that ends the message, or when the source
 ends. A refusal closes the block it cuts off too, so only the next event shows
 whether a closed call is whole. The eager tool runner in `@anthropic-ai/sdk`
-1.14.0 waits the same way. This is unreleased; Streamfold 0.1.21 completes a
-call at its `content_block_stop`, one event earlier. A server or MCP tool call
-completes when its result block starts.
+1.14.0 waits the same way. This requires Streamfold 0.1.22 or newer; 0.1.21 and
+earlier complete a call at its `content_block_stop`, one event earlier. A server
+or MCP tool call completes when its result block starts.
 
 With server-side `fallbacks` or the SDK's `betaRefusalFallbackMiddleware`, a
 model that refuses mid-reply hands over at a `fallback` content block, and the
@@ -639,9 +639,9 @@ decoded failure details are available as the error's `cause`. Previously
 emitted completions are not retracted. The WebSocket `steered` incomplete reason
 is a normal handoff and remains ignored.
 
-It reads `function_call` items and remote MCP `mcp_call` items. MCP support is
-unreleased; Streamfold 0.1.21 ignores `mcp_call` items. An `mcp_call` follows the
-function-call lifecycle under its output item ID:
+It reads `function_call` items and remote MCP `mcp_call` items. MCP support
+requires Streamfold 0.1.22 or newer; 0.1.21 and earlier ignore `mcp_call` items.
+An `mcp_call` follows the function-call lifecycle under its output item ID:
 `response.output_item.added` starts it, `response.mcp_call_arguments.delta`
 streams its arguments, and `response.mcp_call_arguments.done` completes it with
 the final `arguments`, even when they differ from the deltas. The MCP server
@@ -718,7 +718,7 @@ function fails the stream. Deprecated `function_call` deltas are rejected;
 request function tools with `tools` instead. Streamfold parses JSON but does not
 validate the tool schema or execute the call.
 
-The unreleased `openRouter` adapter from `streamfold/openrouter` accepts the
+The `openRouter` adapter from `streamfold/openrouter` (since 0.1.22) accepts the
 decoded stream from `await sdk.chat.send({ chatRequest: { ..., stream: true } })`.
 It reads `delta.toolCalls` and `finishReason` with the same choice and call
 index rules, including calls without an index, though `@openrouter/sdk`
@@ -727,11 +727,11 @@ Streamfold sees them.
 A provider error preserves its message and details in `cause`.
 See the [OpenRouter example](examples/README.md#openrouter-chat).
 
-#### OpenAI Agents Runner (unreleased)
+#### OpenAI Agents Runner
 
 Pass the result of `runner.run(agent, input, { stream: true })` directly.
-This subpath is available from a build containing this change. Streamfold
-0.1.21 does not export it.
+This subpath requires Streamfold 0.1.22 or newer; 0.1.21 and earlier do not
+export it.
 
 ```ts
 import { readStructured } from "streamfold";
@@ -767,11 +767,10 @@ request also discards pending arguments. To handle other SDK events in your
 own loop, create one instance with `const inputs = openAIAgents()`,
 call `inputs.pushAll(event)` for each event and call `inputs.finish()` on successful EOF.
 
-#### Strands Agents (unreleased)
+#### Strands Agents
 
-Pass `agent.stream()` from `@strands-agents/sdk` directly. This subpath is
-available from a build containing this change. Streamfold 0.1.21 does not
-export it.
+Pass `agent.stream()` from `@strands-agents/sdk` directly. This subpath
+requires Streamfold 0.1.22 or newer; 0.1.21 and earlier do not export it.
 
 ```ts
 import { readStructured } from "streamfold";
@@ -866,12 +865,13 @@ Use one LangChain integration per model call. LangGraph's
 use index 0; [`examples/langgraph.mjs`](examples/langgraph.mjs) routes each
 message ID to its own integration and pool.
 
-#### LangChain stream events (unreleased)
+#### LangChain stream events
 
 `langchainStreamEvents` from `streamfold/langchain` reads `@langchain/core`'s
 `ChatModelStreamEvent`s: one handle from LangGraph's
 `graph.streamEvents(input, { version: "v3" })` `run.messages`, or one chat
-model's `streamEvents()` stream. Streamfold 0.1.21 does not export it.
+model's `streamEvents()` stream. It requires Streamfold 0.1.22 or newer; 0.1.21
+and earlier do not export it.
 `langchain` and the `createStructuredStream` alias still read message chunks,
 which give no updates for these events.
 
@@ -1070,8 +1070,8 @@ the original event is preserved as `cause`. Passing a shared `signal` still
 rejects with that signal's original reason.
 
 For Mistral chat, pass the stream returned by `await client.chat.stream(...)`
-to `readStructured` with `integration: mistralChat`. The unreleased
-`streamfold/mistral` entry accepts decoded `MistralChatEvent` frames. It reads
+to `readStructured` with `integration: mistralChat`. The `streamfold/mistral`
+entry (since 0.1.22) accepts decoded `MistralChatEvent` frames. It reads
 `frame.data.choices` and tracks each function by choice and tool index. A new
 pair needs a unique, nonempty ID. The SDK's literal `"null"` placeholder or an
 empty ID can continue a known pair, as can its original ID. Conflicting IDs or
@@ -1088,8 +1088,8 @@ call fail even when the buffered JSON is complete. See the
 For Mistral Conversations, pass the stream from
 `await client.beta.conversations.startStream(...)`, `appendStream(...)`, or
 `restartStream(...)` to `readStructured` with `integration: mistralConversations`
-from the unreleased `streamfold/mistral` entry. Streamfold 0.1.21 does not
-export it, and `mistralChat` reads none of these frames.
+from `streamfold/mistral`. It requires Streamfold 0.1.22 or newer; 0.1.21 and
+earlier do not export it, and `mistralChat` reads none of these frames.
 
 ```ts
 import { readStructured } from "streamfold";

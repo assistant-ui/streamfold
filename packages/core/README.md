@@ -46,22 +46,22 @@ raw unpaired UTF-16 code units fail with `INVALID_CHUNK` instead of being silent
 replaced during UTF-8 encoding. Use JSON Unicode escapes for unpaired code units
 (as produced by `JSON.stringify`).
 
-For Mistral `chat.stream`, use `mistralChat` from `streamfold/mistral` (unreleased).
+For Mistral `chat.stream`, use `mistralChat` from `streamfold/mistral` (since 0.1.22).
 For Mistral Conversations streams (`client.beta.conversations.startStream`,
 `appendStream`, `restartStream`), use `mistralConversations` from the same entry.
 
 Use `streamfold/assistant-ui`, `streamfold/vercel-ai`, `streamfold/openai`,
 `streamfold/anthropic`, `streamfold/cohere`, `streamfold/bedrock`,
-`streamfold/pi` (unreleased, Pi native events), `streamfold/gemini`, `streamfold/langchain`, or `streamfold/ag-ui` for decoded
+`streamfold/pi` (Pi native events, since 0.1.22), `streamfold/gemini`, `streamfold/langchain`, or `streamfold/ag-ui` for decoded
 SDK events. Integrations use structural event types and do not load provider
-SDKs. The unreleased `streamfold/openrouter` subpath reads native OpenRouter
+SDKs. The `streamfold/openrouter` subpath (since 0.1.22) reads native OpenRouter
 chat tool calls.
 
-The unreleased `streamfold/openai-agents` entry accepts a streamed Runner result
+The `streamfold/openai-agents` entry (since 0.1.22) accepts a streamed Runner result
 from `@openai/agents` 0.22.0. Use `readStructured(run, { integration: openAIAgents })`
 for Chat Completions or Responses function arguments.
 
-The unreleased `streamfold/strands` entry accepts `agent.stream()` from
+The `streamfold/strands` entry (since 0.1.22) accepts `agent.stream()` from
 `@strands-agents/sdk` 1.27.0, or a model's raw `stream()`. Use
 `readStructured(agent.stream(prompt), { integration: strands })` for tool input.
 

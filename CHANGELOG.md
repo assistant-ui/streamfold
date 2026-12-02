@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.22
 
 - Add a tested example for AI SDK `useChat` transports.
   `examples/vercel-ai-chat-transport.mjs` sends a request through
@@ -98,7 +98,6 @@
 - Fix pushes failing with an uncoded `RangeError` ("Start offset … is outside
   the bounds of the buffer") once their input buffer was placed above 2 GiB of
   Wasm memory.
-
 - **Behavior change:** Anthropic drops tool calls that a refusal cut off before
   a fallback model took over, and fails the read on a refusal with no
   fallback. With server-side `fallbacks` or the SDK's
@@ -190,7 +189,6 @@
   `content_filter`, and Anthropic fine-grained tool streaming errors that don't
   carry the raw input. The Pi snippet in `examples/README.md` now imports
   `stream` from `@earendil-works/pi-ai/compat`, where Pi AI 1.6.0 exports it.
-
 - Add `mistralConversations` from `streamfold/mistral` for Mistral
   Conversations streams: `client.beta.conversations.startStream`,
   `appendStream`, and `restartStream`. `mistralChat` gave no updates for
@@ -308,21 +306,16 @@
   final `arguments`. `mcp_list_tools` and `mcp_approval_request` items are
   ignored. `openAIAgents` reads hosted MCP calls from Responses events the same
   way.
-
 - Add `mistralChat` from `streamfold/mistral` for decoded Mistral chat streams.
   It tracks interleaved function calls by choice and tool index, accepts whole
   argument objects, and rejects truncated calls.
-
 - Read Pi native tool-call events through `streamfold/pi`. Streamfold exposes
   incremental argument previews and completes each call from Pi's final input.
-
 - Aborting a pending read in the Mistral Responses example now releases the SDK
   stream lock and cancels the response body with the abort reason.
-
 - Route assistant-ui tool arguments to the correct call when a stream mixes
   explicit part paths and root-path starts. Previously a later call could
   lose its arguments and fail with `EMPTY_INPUT`.
-
 - Keep one large push from growing the shared Wasm memory for the life of the
   process. Patches are now built in batches of about 64 KiB, the input buffer
   is sized from the chunk's UTF-8 length rather than three bytes per
@@ -438,9 +431,6 @@
 - Fix `readStructured` acquisition of sync and async iterators whose factory
   shadows `Function.prototype.call`. Non-callable factories with a `call`
   method now reject with `TypeError`, matching native `for await`.
-
-### OpenRouter chat streams
-
 - Read streamed function arguments from the native OpenRouter SDK with
   `openRouter` from `streamfold/openrouter`. Interleaved calls retain their
   IDs, and a provider error or length limit aborts pending calls.

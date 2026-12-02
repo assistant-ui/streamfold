@@ -338,7 +338,7 @@ chatFixture(
 );
 const QWEN = "https://www.alibabacloud.com/help/en/model-studio/qwen-function-calling";
 chatFixture(
-  "Qwen/DashScope compatible mode id: \"\" continuations (needs the next release)",
+  "Qwen/DashScope compatible mode id: \"\" continuations (needs 0.1.22)",
   `${QWEN} (Streaming output: continuation ChoiceDeltaToolCall with id='' and name=None); usage chunk with choices: [] from https://www.alibabacloud.com/help/en/model-studio/qwen-api-via-openai-chat-completions`,
   [
     chunk([toolChoice([{ index: 0, id: "call_8f08d2b0fc0c4d8fab7123", type: "function", function: { name: "get_current_weather", arguments: '{"location":' } }])]),
@@ -349,7 +349,7 @@ chatFixture(
   { completes: [["call_8f08d2b0fc0c4d8fab7123", { location: "杭州" }]] },
 );
 for (const [reading, first] of [
-  ["arguments: null (needs the next release)", { name: "get_current_weather", arguments: null }],
+  ["arguments: null (needs 0.1.22)", { name: "get_current_weather", arguments: null }],
   ["arguments omitted", { name: "get_current_weather" }],
 ]) {
   chatFixture(
@@ -375,7 +375,7 @@ chatFixture(
   { completes: [["131506903", paris]] },
 );
 chatFixture(
-  "LM Studio id: null and type: null continuations (needs the next release)",
+  "LM Studio id: null and type: null continuations (needs 0.1.22)",
   "https://lmstudio.ai/docs/developer/openai-compat/tools (Streaming: continuation printed as id=None, type=None; the SDK printout can't tell null from omitted)",
   [
     chunk([toolChoice([{ index: 0, id: "814890118", type: "function", function: { name: "weather", arguments: "" } }])]),
@@ -499,7 +499,7 @@ chatFixture(
   { completes: [["chatcmpl-tool-6f1b", paris]] },
 );
 chatFixture(
-  "vLLM pythonic: id: null continuations (needs the next release)",
+  "vLLM pythonic: id: null continuations (needs 0.1.22)",
   `${VLLM} vllm/tool_parsers/utils.py#L1306-L1326 (continuations pass id=None, written as "id": null)`,
   [
     chunk([toolChoice([{ id: "chatcmpl-tool-8e0a", type: "function", index: 0, function: { name: "weather", arguments: "{" } }])]),
@@ -510,7 +510,7 @@ chatFixture(
 );
 const SGLANG = "sgl-project/sglang@4765cf233d233dc598cf13e815b45402c78bed32 python/sglang/srt/entrypoints/openai/serving_chat.py";
 chatFixture(
-  "SGLang: id: null and name: null continuations (needs the next release)",
+  "SGLang: id: null and name: null continuations (needs 0.1.22)",
   `${SGLANG}#L3267-L3285 (call_<24 hex> ids), #L3869-L3887 (continuations set id and name to None; type defaults to function), #L3998-L4025 (arguments flushed before the finish frame), #L2511-L2545 (separate finish frame), #L2856-L2864 (usage chunk with choices: []); base_format_detector.py#L249-L272 (first entry has arguments "")`,
   [
     roleChunk,

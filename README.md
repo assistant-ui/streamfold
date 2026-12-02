@@ -91,17 +91,17 @@ Streamfold includes isolated adapters for decoded SDK events:
 | --- | --- |
 | `streamfold/assistant-ui` | assistant-stream |
 | `streamfold/vercel-ai` | Vercel AI SDK |
-| `streamfold/mistral` | Mistral `chat.stream` via `mistralChat`, Conversations streams via `mistralConversations` (unreleased) |
+| `streamfold/mistral` (since 0.1.22) | Mistral `chat.stream` via `mistralChat`, Conversations streams via `mistralConversations` |
 | `streamfold/openai` | OpenAI Responses; Chat Completions via `openAIChatCompletions` (since 0.1.20) |
-| `streamfold/openai-agents` (unreleased) | OpenAI Agents Runner tool arguments from Chat Completions and Responses |
-| `streamfold/openrouter` (unreleased) | Native OpenRouter `chat.send` function tool streams |
+| `streamfold/openai-agents` (since 0.1.22) | OpenAI Agents Runner tool arguments from Chat Completions and Responses |
+| `streamfold/openrouter` (since 0.1.22) | Native OpenRouter `chat.send` function tool streams |
 | `streamfold/anthropic` | Anthropic Messages |
 | `streamfold/cohere` | Cohere v2 Chat |
 | `streamfold/bedrock` | Amazon Bedrock ConverseStream |
 | `streamfold/gemini` | Gemini Interactions |
 | `streamfold/langchain` | LangChain message chunks and stream events |
-| `streamfold/pi` (unreleased) | Pi native `AssistantMessageEvent` tool calls |
-| `streamfold/strands` (unreleased) | Strands Agents `agent.stream()` and model stream tool inputs |
+| `streamfold/pi` (since 0.1.22) | Pi native `AssistantMessageEvent` tool calls |
+| `streamfold/strands` (since 0.1.22) | Strands Agents `agent.stream()` and model stream tool inputs |
 | `streamfold/ag-ui` | AG-UI events |
 
 ```ts
@@ -212,7 +212,7 @@ model call its own reader: parallel LangGraph nodes stream several calls that
 all start at index 0. The [LangGraph example](examples/README.md#langgraph-parallel-nodes)
 splits `streamMode: "messages"` by model call. With LangGraph 1.3.0 or newer,
 `graph.streamEvents(input, { version: "v3" })` already gives one `run.messages`
-handle per model call; read each with `langchainStreamEvents` (unreleased).
+handle per model call; read each with `langchainStreamEvents` (since 0.1.22).
 
 For a custom event protocol, `defineAdapter(mapEvent)` accepts a synchronous
 mapper returning `start`, `delta`, `end`, or `abort` operations. Each factory
