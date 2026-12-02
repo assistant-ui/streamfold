@@ -905,6 +905,164 @@ reaches the model stream. `pnpm typecheck` checks the example against
 Mastra's types. No provider model integration was tested and no live model
 request was made.
 
+## AI SDK `useChat` transport
+
+`useChat` from `@ai-sdk/react` creates a `Chat`, which extends `AbstractChat`
+from `ai`. For each request, `AbstractChat` calls `transport.sendMessages()` and
+consumes the `ReadableStream<UIMessageChunk>` it returns, so your app gets
+assembled messages, not the chunks. `DefaultChatTransport.sendMessages()` posts
+`{ id, messages, trigger, messageId }` to your route and parses the response's
+UI message stream into those chunks, which `vercelAI` reads.
+[`vercel-ai-chat-transport.mjs`](./vercel-ai-chat-transport.mjs) sends the
+request and reads the chunks:
+
+```js
+import { DefaultChatTransport } from "ai";
+import { readToolInputs } from "./vercel-ai-chat-transport.mjs";
+
+const transport = new DefaultChatTransport({ api: "https://example.com/api/chat" });
+const controller = new AbortController();
+const messages = [
+  { id: "msg_1", role: "user", parts: [{ type: "text", text: "What's the weather in Paris?" }] },
+];
+
+for await (const update of readToolInputs(
+  transport,
+  { chatId: "chat_1", messageId: undefined, trigger: "submit-message", messages },
+  { signal: controller.signal },
+)) {
+  console.log(update.type, update.id, update.partialValue);
+}
+```
+
+| You have | Reader |
+| --- | --- |
+| A transport and the request `useChat` would send | `readToolInputs` from this example |
+| The stream from `transport.sendMessages()` or `transport.reconnectToStream()` | `vercelAI` with `readStructured` |
+| `readUIMessageStream({ stream })` output | None; read the chunks you passed to it instead |
+
+**Don't pass `readUIMessageStream` output to `vercelAI`.** It yields whole
+`UIMessage` objects, each a snapshot of the message so far, not chunks. The read
+finds no tool input and doesn't fail; the only sign is a `NO_TOOL_EVENTS`
+diagnostic. TypeScript rejects the call.
+
+The route can build its response with `streamText(...).toUIMessageStreamResponse()`
+or `createAgentUIStreamResponse({ agent, uiMessages })`; the tests use both.
+`update.id` is the tool call ID, and previews are immutable snapshots. A call
+completes at `tool-input-available` with the input the server parsed. Chunks
+for a dynamic tool carry `dynamic: true` and read like any other.
+
+`toUIMessageStreamResponse()` replaces a server error's text with
+`An error occurred.` unless the route passes `onError`. The read rejects with
+`INTEGRATION_ERROR` and that text.
+
+`readToolInputs` passes your signal to the request and to the read. Leaving the
+loop early or aborting cancels the response body. To stop the model too, the
+route has to pass its request's signal to `streamText` as `abortSignal`; the
+tests model a closed connection as that signal aborting. An already aborted
+signal sends no request.
+
+This reads the stream instead of `useChat`, not alongside it. Showing previews
+while `useChat` renders the same response needs a transport that tees each
+stream; this example doesn't include or test one.
+
+Run `node --test examples/vercel-ai-chat-transport.test.mjs` without
+credentials. The tests drive the real `DefaultChatTransport` from `ai` 7.0.166
+with a mocked `fetch`. Each request runs a real
+`streamText(...).toUIMessageStreamResponse()`, or a `ToolLoopAgent` through
+`createAgentUIStreamResponse`, over a scripted `MockLanguageModelV4`. Cancelling
+the response body aborts the route's signal, as a closed connection would.
+They cover one call in fragments, two interleaved calls, a dynamic tool across
+two agent steps, `readUIMessageStream`, a provider error mid-call, leaving
+early, an abort during a pending read, and an already aborted signal. Every
+tool takes JSON input. `pnpm typecheck` checks the example against the
+transport's types. No live model request was made.
+
+A separate run, not checked in, read the same transport with `ai` 5.0.295 and
+6.0.340: `streamText` with a tool and with a dynamic tool, an agent
+(`Experimental_Agent.respond()` on 5, `ToolLoopAgent` on 6), and
+`readUIMessageStream`. All matched 7.0.166.
+
+## Effect AI
+
+Effect's AI modules ship in the `effect` package as `effect/ai`. Its `AgUi`
+module is marked experimental and needs 4.1.0 or newer.
+`AgUi.fromStreamParts` converts the parts `LanguageModel.streamText()` streams
+into AG-UI events, with `TOOL_CALL_START`, `TOOL_CALL_ARGS`, and
+`TOOL_CALL_END` for each call, which `agUI` from `streamfold/ag-ui` reads.
+[`effect-ai.mjs`](./effect-ai.mjs) converts the stream and reads it:
+
+```js
+import { Effect, Layer, Schema, Stream } from "effect";
+import { LanguageModel, Tool, Toolkit } from "effect/ai";
+import { readToolInputs } from "./effect-ai.mjs";
+
+const Weather = Tool.make("Weather", {
+  parameters: Schema.Struct({ city: Schema.String }),
+  success: Schema.String,
+});
+const WeatherToolkit = Toolkit.make(Weather);
+const WeatherHandlers = WeatherToolkit.toLayer({
+  Weather: ({ city }) => Effect.succeed(`Sunny in ${city}`),
+});
+
+const parts = LanguageModel.streamText({ prompt: "What's the weather in Paris?", toolkit: WeatherToolkit }).pipe(
+  Stream.provide(Layer.mergeAll(ModelLayer, WeatherHandlers)),
+);
+const controller = new AbortController();
+
+for await (const update of readToolInputs(parts, { signal: controller.signal })) {
+  console.log(update.type, update.id, update.partialValue);
+}
+```
+
+`ModelLayer` is your provider's `LanguageModel` layer. Provide every service
+the stream needs before you pass it in: the example runs it with
+`Stream.toAsyncIterable`, which supplies none, and TypeScript rejects a stream
+that still needs one.
+
+| Your stream | Reader |
+| --- | --- |
+| `LanguageModel.streamText()` parts, services provided | `readToolInputs` from this example |
+| `AgUi.fromStreamParts` events, with or without `withRunLifecycle` | `agUI` with `readStructured(Stream.toAsyncIterable(events))` |
+
+`update.id` is the model's tool call ID, and previews are immutable snapshots.
+A provider that sends a call whole, without streamed parameters, yields one
+update and then `complete`. A call completes at `TOOL_CALL_END`, before Effect
+decodes the parameters with the tool's schema. Input that fails the schema
+still completes; then the stream fails with an `AiError` whose reason is
+`ToolParameterValidationError`, and the read rejects with it. Validate inputs
+before you act on them.
+
+How failures reach the read:
+
+- A failed stream, such as a provider error, rejects the read with the original
+  `AiError`.
+- An `error` part becomes a `RUN_ERROR` event with the fixed message
+  `The model reported an error.`, so the read rejects with
+  `INTEGRATION_ERROR` and that message. The provider's error goes only to
+  Effect's logger.
+- `fromStreamParts` drops the finish reason. A call cut off by `length` stays
+  open until the stream ends, and the read fails with `INCOMPLETE_JSON`.
+- `withRunLifecycle`, which wraps the events for AG-UI clients, turns a failed
+  stream into a `RUN_ERROR` with the fixed message `The agent run failed.` and
+  logs the cause. Read the events before it to keep the error.
+
+Leaving the loop early, a failed read, or an abort interrupts the stream and
+runs its finalizers, including the model stream's. An abort rejects with the
+signal's reason, and an already aborted signal never starts the stream.
+
+Run `node --test examples/effect-ai.test.mjs` without credentials. The tests
+run the real `LanguageModel.streamText()` from `effect` 4.1.7 with a toolkit
+and handler. The model is built with `LanguageModel.make`, the constructor
+provider packages use, and streams scripted parts. They cover one call in
+fragments, the AG-UI events `fromStreamParts` produces, two interleaved calls,
+a whole call, a failed stream, an `error` part, a `length` cut, input that
+fails the tool's schema, `withRunLifecycle` events, leaving early, an abort
+during a pending read, and an already aborted signal. `pnpm typecheck` checks
+the example against Effect's types. No provider package such as
+`@effect/ai-openai` was tested, and no live model request was made.
+
 ## Interactive assistant-ui demo
 
 The [standalone React demo](./assistant-ui-demo/README.md) consumes the published

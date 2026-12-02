@@ -277,6 +277,69 @@ inputs; act only on `complete` updates. Pending calls are discarded on exit.
 Import `createStructuredStreamPool` from `streamfold` and `agUI` from
 `streamfold/ag-ui`. These checks do not contact a live AG-UI backend.
 
+## AI SDK `useChat` transports
+
+`DefaultChatTransport` responses work with `vercelAI` as it is.
+[`examples/vercel-ai-chat-transport.mjs`](examples/vercel-ai-chat-transport.mjs)
+shows how, checked on 2026-12-01 with `ai` 7.0.166. `useChat` from `@ai-sdk/react` creates
+a `Chat`, which extends `AbstractChat` from `ai` (read in `@ai-sdk/react`
+4.0.192's source, not installed). `AbstractChat` passes the
+`ReadableStream<UIMessageChunk>` from `transport.sendMessages()`, or
+`reconnectToStream()` on resume, to `processUIMessageStream` and exposes only
+assembled messages. The example calls `sendMessages()` itself and reads those
+chunks; it doesn't read them alongside `useChat`.
+
+`readUIMessageStream` doesn't work here: it yields whole `UIMessage`
+snapshots, not chunks, so `vercelAI` reads no tool input, doesn't fail, and
+reports only `NO_TOOL_EVENTS`.
+
+The real transport ran against a mocked `fetch` whose routes run real
+`streamText(...).toUIMessageStreamResponse()` and `ToolLoopAgent` with
+`createAgentUIStreamResponse` over a scripted `MockLanguageModelV4`. That
+covers one call in fragments, interleaved calls, a dynamic tool across agent
+steps, a provider error (the route masks its text as `An error occurred.` by
+default), early exit, and abort. Every tool takes JSON input. A separate run,
+not checked in, repeated the tool, dynamic tool, agent, and
+`readUIMessageStream` checks with `ai` 5.0.295 (`Experimental_Agent`) and
+6.0.340 (`ToolLoopAgent`). No route was served over HTTP.
+
+## Effect AI
+
+Effect AI response streams work with `agUI` as it is.
+[`examples/effect-ai.mjs`](examples/effect-ai.mjs) shows how, checked on
+2026-12-01 with `effect` 4.1.7, where the AI modules are `effect/ai`. `AgUi.fromStreamParts`
+converts the parts `LanguageModel.streamText()` streams into AG-UI events; its
+source marks it experimental and since 4.1.0. Streamed parameters become
+`TOOL_CALL_START`, `TOOL_CALL_ARGS`, and `TOOL_CALL_END`, and a call that
+arrives whole becomes the same three events with its parameters as one JSON
+fragment. From the tests and 4.1.7's source:
+
+- A call completes at `TOOL_CALL_END`, before Effect decodes its parameters
+  with the tool's schema. Input that fails the schema completes, then the read
+  rejects with `ToolParameterValidationError`.
+- A failed stream rejects the read with the original `AiError`. An `error`
+  part becomes `RUN_ERROR` with the fixed message `The model reported an
+  error.`; the part's error goes only to Effect's logger.
+- The finish reason is dropped, so a call cut off by `length` fails with
+  `INCOMPLETE_JSON` when the stream ends.
+- `AgUi.withRunLifecycle` turns a failed stream into `RUN_ERROR` with the fixed
+  message `The agent run failed.` and logs the cause. It closes calls left open
+  only when the stream ends normally.
+- Leaving the loop early or aborting interrupts the stream through
+  `Stream.toAsyncIterable`, which runs the model stream's finalizers.
+
+The tests run the real `LanguageModel.streamText()` with a toolkit over a model
+built with `LanguageModel.make` that streams scripted parts. No provider
+package, such as `@effect/ai-openai` 4.1.7, was run, and neither was
+`AgUiServer`.
+
+`effect` 4.1.7 is an exact root dev dependency. It has no dependencies or
+install scripts and takes 69 MiB in 3,243 files once installed. pnpm also
+links it into the optional `effect` peer of two packages Mastra installs:
+`@standard-community/standard-json`, whose `^3.20.0 || ^4.0.0` it meets, and
+`@standard-community/standard-openapi`, whose `^3.20.0` it doesn't. That one
+is a peer warning; the Mastra example tests still pass.
+
 ## Examples and version requirements
 
 The following changes are merged. Chat Completions and the compatible-provider
