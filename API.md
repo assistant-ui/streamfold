@@ -1047,10 +1047,20 @@ text retains `{}` at completion; nonempty initial arguments remain supported.
 A `step.start` without `arguments` (or with `null` or `""`) has no placeholder:
 the call completes only from argument text, and with none it fails with
 `EMPTY_INPUT`, even after `step.stop`.
-Calls finalize at `interaction.completed`, `interaction.complete`, or EOF.
+Calls finalize at EOF or when the interaction finishes: at an
+`interaction.completed` (or legacy `interaction.complete`) whose status is one
+of these:
+
+| Status on `interaction.completed` | Result |
+| --- | --- |
+| `completed`, `requires_action`, `idle`, or none | Pending calls finalize. `requires_action` is the usual end of a turn that calls tools. |
+| `requires_continuation`, `in_progress` | The hop ends, not the interaction. Pending calls stay open. |
+| `failed`, `cancelled`, `incomplete`, `budget_exceeded` | Fails with `INTEGRATION_ERROR` and aborts pending calls. |
+| `queued`, or any other value | Fails with `INTEGRATION_ERROR` and aborts pending calls, because the arguments may be incomplete. |
+
 A function-call `step.start` that reuses the index of a call not yet
-finalized, even after that call's `step.stop`, fails with `INTEGRATION_ERROR`
-and aborts pending calls.
+finalized in the same hop, even after that call's `step.stop`, fails with
+`INTEGRATION_ERROR` and aborts pending calls.
 At EOF, a call with no argument text completes as `{}` only after its
 `step.stop`; otherwise `finish()` and `readStructured` fail with
 `INTEGRATION_ERROR` (with the call's `id`) and abort pending calls.
@@ -1058,10 +1068,36 @@ Interaction statuses `failed`, `cancelled`, `incomplete`, and `budget_exceeded`
 on completion or `interaction.status_update` events instead fail the reader
 and abort pending calls before finalization. The status is included in the
 error message. The interaction resource or status-update event is preserved
-as `cause`, including any continuation token. Other status updates leave
-pending calls active until completion or EOF. Successful
-completion, `requires_action` tool handoffs, and legacy events without a status
-remain supported.
+as `cause`, including any continuation token. Other status updates, including
+unrecognized ones, leave pending calls active.
+
+`@google/genai` resumes a stream that stops at the per-request decode token
+limit (`automatic_continuation`, on by default). It yields every hop's events
+on the same stream, including each hop's `interaction.created` and an
+intermediate `interaction.completed` with status `requires_continuation`.
+Pass the whole stream to one integration:
+
+- Step indices number the steps of one hop. A hop ends at a continuation
+  status or at the next `interaction.created`, and its indices no longer route
+  events. A later hop's delta at an index it hasn't started is ignored with an
+  `UNMATCHED_TOOL_EVENT` diagnostic.
+- A call cut off before its `step.stop` continues when a later hop sends a
+  function-call `step.start` with the same `id`; its deltas append to the
+  argument text already received. If that `step.start` carries arguments other
+  than `{}`, `""`, or `null`, the read fails with `INTEGRATION_ERROR`, because
+  they could repeat or continue the earlier text. A call that stopped before its
+  hop ended can't start again (`DUPLICATE_STREAM`).
+- If the interaction finishes or the stream ends before a cut-off call is
+  resumed, the read fails with `INTEGRATION_ERROR` and the call's `id`.
+- If the stream ends after a continuation status, the read fails with
+  `INTEGRATION_ERROR` even with no pending calls. Its `cause` is that hop's
+  interaction, including `continuation_token`. With
+  `automatic_continuation: false`, pass the next hop's events to the same
+  integration to continue.
+
+The SDK passes hop events through unchanged and doesn't document how a later
+hop continues a cut-off step. Resuming by `id` was tested with synthetic hops
+through the SDK, not against the Gemini API.
 Streaming `error` events also fail the reader and abort pending calls. The
 provider's message is preserved, with a fallback when omitted, and its error
 object (including the provider code) is available as `cause`.

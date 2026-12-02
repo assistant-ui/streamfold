@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Behavior change:** `gemini` keeps function calls open across the
+  continuation hops of `@google/genai`'s `automatic_continuation`, which is on
+  by default. The SDK yields an intermediate `interaction.completed` with
+  status `requires_continuation` when a hop stops at the per-request decode
+  limit. The adapter completed every call there, so a call cut off mid-arguments
+  failed with `INCOMPLETE_JSON` before the next hop arrived. Now
+  `requires_continuation` and `in_progress` end only the hop. Calls finalize at
+  `completed`, `requires_action`, `idle`, or no status. Step indices route
+  events only within their hop, so a restarted index can't reach an earlier
+  hop's call. A cut-off call continues when a later hop starts a function call
+  with the same `id`. These now fail with `INTEGRATION_ERROR`: a cut-off call
+  that is never resumed, a resuming `step.start` with argument text, EOF after
+  a continuation status (the `cause` carries the `continuation_token`), and an
+  `interaction.completed` with status `queued` or an unrecognized status,
+  which previously completed pending calls.
 - Skip Anthropic server tool input, such as a web search, in `langchain()`.
   `@langchain/anthropic` sends it as tool call chunks with an index and no
   `id`, marked only by a `server_tool_use` content block at that index. Each
