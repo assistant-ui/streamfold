@@ -1,11 +1,14 @@
 import { wasmBinaryBase64 } from "./wasm-binary.js";
 import { streamError } from "./errors.js";
+import { changePath, createChange, createMarker } from "./patch-paths.js";
 
 const DEPTH_MASK = 0x00ff_ffff;
 const COMPLETE_FLAG = 1 << 24;
 const IN_STRING_FLAG = 1 << 25;
 const PENDING_FLAG = 1 << 26;
+const RELEASE_FLAG = 1 << 27;
 const ERROR_SHIFT = 28;
+const OUT_OF_MEMORY = 9;
 const PATCH_SET_OBJECT = 0;
 const PATCH_SET_ARRAY = 1;
 const PATCH_SET_STRING = 2;
@@ -170,8 +173,16 @@ const describeParserError = ({ wasm, handle, maxBytes, maxDepth }, code, offset)
       `Structured stream exceeds maxDepth (${maxDepth}) at ${offset}`,
     );
   }
+  if (code === OUT_OF_MEMORY) return outOfMemoryError(wasm, offset);
   return new SyntaxError(`Rust parser failed with error code ${code}`);
 };
+
+const MiB = 1024 * 1024;
+
+const outOfMemoryError = (wasm, offset) =>
+  new RangeError(
+    `Streamfold ran out of WebAssembly memory at byte ${offset} of this stream. All streams in a process share one WebAssembly memory, which grows to at most 4 GiB and is now ${Math.round(wasm.memory.buffer.byteLength / MiB)} MiB. This stream has stopped; other streams continue. Finish, abort, or dispose streams you no longer need, or lower \`maxBytes\` or \`maxActiveStreams\`.`,
+  );
 
 const parserErrorCodes = [
   "PARSER_ERROR",
@@ -183,6 +194,7 @@ const parserErrorCodes = [
   "INVALID_JSON",
   "MAX_BYTES_EXCEEDED",
   "MAX_DEPTH_EXCEEDED",
+  "WASM_OUT_OF_MEMORY",
 ];
 
 const parserError = (
@@ -263,14 +275,15 @@ const readPathString = (view, cursor, length) => {
 
 // Each encoded path repeats only the segments after the prefix it shares with
 // the previous path, so key strings are decoded once and shared between patches.
-// Every patch gets its own copy because callers may mutate `change.path`.
-const readPath = (parser, view, cursor, copy = true) => {
+// The returned array is the parser's own; `changePath` gives a change its path.
+const readPath = (parser, view, cursor) => {
   const shared = view.getUint16(cursor.offset, true);
   const length = view.getUint16(cursor.offset + 2, true);
   cursor.offset += 4;
   if (length === 0) return [];
   const path = parser.lastPath;
   while (path.length > shared) path.pop();
+  if (parser.pathNodes.length > shared) parser.pathNodes.length = shared;
   for (let index = shared; index < length; index++) {
     const kind = view.getUint8(cursor.offset++);
     if (kind === 0) {
@@ -284,7 +297,7 @@ const readPath = (parser, view, cursor, copy = true) => {
       cursor.offset += 4;
     }
   }
-  return copy ? path.slice() : path;
+  return path;
 };
 
 const readNumber = (view, cursor) => {
@@ -326,7 +339,7 @@ const setOwn = (target, key, value) => {
 const readDocument = (parser, view, cursor, length, containers) => {
   while (cursor.offset < length) {
     const operation = view.getUint8(cursor.offset++);
-    const path = readPath(parser, view, cursor, false);
+    const path = readPath(parser, view, cursor);
     const depth = path.length;
     let value;
     if (operation === PATCH_SET_OBJECT) {
@@ -407,33 +420,31 @@ const readBatch = (parser, complete, read) => {
 
   while (cursor.offset < length) {
     const operation = view.getUint8(cursor.offset++);
-    const path = readPath(parser, view, cursor);
+    const path = changePath(readPath(parser, view, cursor), parser.pathNodes);
     if (operation === PATCH_SET_OBJECT) {
-      patches.push({ op: "set", path, value: {} });
+      patches.push(createChange("set", path, {}));
     } else if (operation === PATCH_SET_ARRAY) {
-      patches.push({ op: "set", path, value: [] });
+      patches.push(createChange("set", path, []));
     } else if (operation === PATCH_SET_STRING) {
-      patches.push({ op: "set", path, value: "" });
+      patches.push(createChange("set", path, ""));
     } else if (operation === PATCH_APPEND_STRING) {
       const units = view.getUint32(cursor.offset, true);
       cursor.offset += 4;
-      patches.push({
-        op: "append",
-        path,
-        value: readAppendString(view, cursor, units),
-      });
+      patches.push(
+        createChange("append", path, readAppendString(view, cursor, units)),
+      );
     } else if (operation === PATCH_SET_NUMBER) {
-      patches.push({ op: "set", path, value: readNumber(view, cursor) });
+      patches.push(createChange("set", path, readNumber(view, cursor)));
     } else if (operation === PATCH_SET_TRUE) {
-      patches.push({ op: "set", path, value: true });
+      patches.push(createChange("set", path, true));
     } else if (operation === PATCH_SET_FALSE) {
-      patches.push({ op: "set", path, value: false });
+      patches.push(createChange("set", path, false));
     } else if (operation === PATCH_SET_NULL) {
-      patches.push({ op: "set", path, value: null });
+      patches.push(createChange("set", path, null));
     } else if (operation === PATCH_COMPLETE) {
-      patches.push({ op: "complete", path });
+      patches.push(createMarker("complete", path));
     } else if (operation === PATCH_INVALIDATE) {
-      patches.push({ op: "invalidate", path });
+      patches.push(createMarker("invalidate", path));
     } else {
       throw new Error(`Unknown Rust patch operation: ${operation}`);
     }
@@ -449,7 +460,11 @@ export const createWasmParser = ({ maxBytes, maxDepth }) => {
   const target = getRuntime();
   const { wasm } = target;
   const handle = callWasm(target, wasm.streamfold_parser_new, maxDepth, maxBytes);
-  if (handle === 0) throw new Error("Unable to allocate the Rust parser");
+  if (handle === 0) {
+    throw streamError(outOfMemoryError(wasm, 0), "WASM_OUT_OF_MEMORY", {
+      byteOffset: 0,
+    });
+  }
   return {
     runtime: target,
     wasm,
@@ -458,6 +473,7 @@ export const createWasmParser = ({ maxBytes, maxDepth }) => {
     maxDepth,
     pendingHighSurrogate: "",
     lastPath: [],
+    pathNodes: [],
   };
 };
 
@@ -481,13 +497,16 @@ const pushChunk = (parser, chunk) => {
   // UTF-8 takes one to three bytes per UTF-16 code unit. Reserving the lower
   // bound first, and three bytes only for what did not fit, keeps ASCII input
   // from claiming three times its size in Wasm memory, which never shrinks.
-  let pointer = wasm.streamfold_parser_input(handle, chunk.length);
+  // Pointers above 2 GiB come back from Wasm as negative numbers.
+  let pointer = wasm.streamfold_parser_input(handle, chunk.length) >>> 0;
+  if (pointer === 0) throw parserError(parser, OUT_OF_MEMORY, bytesSeen);
   let { read, written } = encoder.encodeInto(
     chunk, new Uint8Array(wasm.memory.buffer, pointer, chunk.length),
   );
   if (read < chunk.length) {
     const capacity = Math.min(written + (chunk.length - read) * 3, remaining);
-    pointer = wasm.streamfold_parser_input(handle, capacity);
+    pointer = wasm.streamfold_parser_input(handle, capacity) >>> 0;
+    if (pointer === 0) throw parserError(parser, OUT_OF_MEMORY, bytesSeen);
     const rest = encoder.encodeInto(chunk.slice(read), new Uint8Array(
       wasm.memory.buffer, pointer + written, capacity - written,
     ));
@@ -508,7 +527,15 @@ const pushChunk = (parser, chunk) => {
     encoded = wasm.streamfold_parser_resume(handle);
   }
   const state = readState(parser, encoded);
-  return { state, changes: patchesOf(readBatch(parser, complete, batches)) };
+  const changes = patchesOf(readBatch(parser, complete, batches));
+  releasePatches(parser, encoded);
+  return { state, changes };
+};
+
+// A long string's patch can be several times its input. It is freed once read
+// rather than at the next push, which an unfinished stream may never make.
+const releasePatches = ({ wasm, handle }, encoded) => {
+  if ((encoded & RELEASE_FLAG) !== 0) wasm.streamfold_parser_release_patches(handle);
 };
 
 export const pushWasmParser = (parser, chunk) => {
@@ -539,8 +566,10 @@ const finishParser = (parser) => {
     changes.push(...pushChunk(parser, parser.pendingHighSurrogate).changes);
     parser.pendingHighSurrogate = "";
   }
-  const state = readState(parser, wasm.streamfold_parser_finish(handle));
+  const encoded = wasm.streamfold_parser_finish(handle);
+  const state = readState(parser, encoded);
   changes.push(...readPatches(parser));
+  releasePatches(parser, encoded);
   return { state, changes };
 };
 

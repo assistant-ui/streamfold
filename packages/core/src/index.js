@@ -6,6 +6,7 @@ import {
   readWasmParser,
 } from "./internal/wasm-runtime.js";
 import { applyImmutableChanges, cloneJsonValue } from "./internal/snapshots.js";
+import { pathOf } from "./internal/patch-paths.js";
 import { annotateError, streamError } from "./internal/errors.js";
 import { normalizeStreamLimits } from "./internal/options.js";
 
@@ -121,24 +122,25 @@ export class IncrementalJsonScanner {
     if (this.#immutable)
       this.#value = applyImmutableChanges(this.#value, changes);
     for (const change of changes) {
+      const path = pathOf(change);
       if (change.op === "invalidate") {
-        if (!complete) invalidateField(this.#completion, change.path);
+        if (!complete) invalidateField(this.#completion, path);
         invalidated = true;
       } else if (change.op === "complete") {
-        if (!complete) markFieldComplete(this.#completion, change.path);
+        if (!complete) markFieldComplete(this.#completion, path);
       } else if (change.op === "set") {
-        if (!complete) invalidateField(this.#completion, change.path);
+        if (!complete) invalidateField(this.#completion, path);
         if (this.#immutable) continue;
         this.#value = setAtPath(
           this.#value,
-          change.path,
+          path,
           cloneJsonValue(change.value),
         );
       } else if (!this.#immutable) {
-        const current = getAtPath(this.#value, change.path);
+        const current = getAtPath(this.#value, path);
         this.#value = setAtPath(
           this.#value,
-          change.path,
+          path,
           `${current}${change.value}`,
           true,
         );

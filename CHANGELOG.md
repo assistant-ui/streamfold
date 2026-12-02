@@ -19,6 +19,92 @@
   - `UNSAFE_KEY`: `createToolInputParser` from `streamfold/vercel-ai` found a
     `__proto__` key or a `constructor.prototype` path. It is still a
     `SyntaxError`.
+- Keep a push that leaves a deep document open from running Node out of
+  memory. Every patch copied its whole path, so a push's heap grew with its
+  values times their depth: on Node 24, 0.19 MiB of numbers nested 128 deep
+  retained 226 MiB, and 1.9 MiB ran out of memory under
+  `--max-old-space-size=512`, far below the 16 MiB `maxBytes` default.
+  Patches under the same prefix now share a path deeper than eight segments
+  and build its array when `path` is first read. The 0.19 MiB push retains
+  30 MiB, as it does at depth 1, and the 1.9 MiB push completes in a 404 MiB
+  heap. Patch shapes, values, and order are unchanged. A deep `path` is an
+  own getter, so `console.log` shows it as `[Getter/Setter]`; see `API.md`.
+- Free a long string's buffers once its patch is read, so unfinished streams
+  no longer use up the Wasm memory that every stream in a process shares. A
+  push of string text kept its UTF-8 copy and UTF-16 text until the string
+  closed, and its UTF-16 patch until the next push. On Node 24, twelve pool
+  streams each fed `{"a":"`, nearly 16 MiB of text, and one more byte grew Wasm
+  memory to 657 MiB, about 48 MiB more per stream, so default limits could
+  reach the 4 GiB wasm32 ceiling before 256 streams. They now hold 97 MiB, the
+  peak of one push, which later pushes reuse. Oversized buffers are freed whole
+  rather than shrunk, because a shrunk buffer split the freed memory so the
+  next stream's buffers didn't fit.
+- **Behavior change:** a stream that runs out of Wasm memory throws
+  `WASM_OUT_OF_MEMORY`, a `RangeError` with `byteOffset`, and other streams
+  continue. Previously the failed allocation trapped the shared instance: that
+  stream and every other open stream threw `WASM_TRAP`, and the message asked
+  for the input to be reported. Creating a stream without room for its parser
+  throws the same code instead of an uncoded `Error`.
+- Fix pushes failing with an uncoded `RangeError` ("Start offset … is outside
+  the bounds of the buffer") once their input buffer was placed above 2 GiB of
+  Wasm memory.
+
+- **Behavior change:** Anthropic drops tool calls that a refusal cut off before
+  a fallback model took over, and fails the read on a refusal with no
+  fallback. With server-side `fallbacks` or the SDK's
+  `betaRefusalFallbackMiddleware`, the refused model's open blocks close and a
+  `fallback` content block starts before the fallback model's events.
+  Previously the closed call completed, as `{}` when no input had arrived, and
+  a call the middleware closed mid-JSON failed the read with
+  `INCOMPLETE_JSON` even though the fallback model went on to answer.
+  Anthropic's guide leaves those calls out of the turn. A call now completes
+  when the stream moves on from it: at the next `content_block_start` other
+  than `fallback`, at the `message_delta` that ends the message, or at the end
+  of the source, as the SDK's eager tool runner does. Completions arrive one
+  event later than at `content_block_stop`. A `fallback` block discards open
+  and waiting calls without an update or a diagnostic. A `message_delta` with
+  `stop_reason: "refusal"` fails the read with `INTEGRATION_ERROR`, aborts
+  waiting calls, and keeps the event as `cause`; previously the calls stayed
+  completed. A call completed before the refusal is not retracted.
+- Read Chat Completions tool calls that have no `index`, or `index: null`, as
+  Gemini's OpenAI-compatible endpoint, Fireworks, and Cerebras can send. These
+  failed with "tool.index must be a nonnegative integer". A chunk with a new
+  nonempty ID starts a call, and a chunk with neither index nor ID continues
+  the latest open call. Rather than guess, the read fails with
+  `INTEGRATION_ERROR` when such a chunk could belong to another call: another
+  open call is still incomplete, the chunk names a function but has no ID, or
+  it adds argument text to a call that is already complete.
+  `openAIAgents`, `openRouter`, and `mistralChat` share this handler.
+- **Behavior change:** a new tool call ID at an index whose call already holds
+  complete JSON now completes that call and starts the new one. LiteLLM numbers
+  each chunk's calls from 0 when the upstream sends no index, and the Mistral
+  SDK fills a missing index with 0, so separate calls arrive at index 0. These
+  failed with "tool id changed". When the earlier call's JSON is incomplete, or
+  is a number or a bare literal such as `true`, the read still fails.
+- **Behavior change:** `gemini` keeps function calls open across the
+  continuation hops of `@google/genai`'s `automatic_continuation`, which is on
+  by default. The SDK yields an intermediate `interaction.completed` with
+  status `requires_continuation` when a hop stops at the per-request decode
+  limit. The adapter completed every call there, so a call cut off mid-arguments
+  failed with `INCOMPLETE_JSON` before the next hop arrived. Now
+  `requires_continuation` and `in_progress` end only the hop. Calls finalize at
+  `completed`, `requires_action`, `idle`, or no status. Step indices route
+  events only within their hop, so a restarted index can't reach an earlier
+  hop's call. A cut-off call continues when a later hop starts a function call
+  with the same `id`. These now fail with `INTEGRATION_ERROR`: a cut-off call
+  that is never resumed, a resuming `step.start` with argument text, EOF after
+  a continuation status (the `cause` carries the `continuation_token`), and an
+  `interaction.completed` with status `queued` or an unrecognized status,
+  which previously completed pending calls.
+- Skip Anthropic server tool input, such as a web search, in `langchain()`.
+  `@langchain/anthropic` sends it as tool call chunks with an index and no
+  `id`, marked only by a `server_tool_use` content block at that index. Each
+  chunk was reported as `UNMATCHED_TOOL_EVENT`. When one reader read several
+  model calls, the input went to the call an earlier model call left at the
+  same index: the read failed with `TRAILING_DATA` against that call, or a
+  call with no arguments completed with the server tool's input. Complete and
+  cut-off server input are both skipped now. With `outputVersion: "v1"` the
+  chunks are still reported as unmatched.
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
@@ -105,7 +191,9 @@
   `NO_TOOL_EVENTS` diagnostic. `tool-call-delta` slices append; `block-delta`
   snapshots append what they add and fail when they rewrite earlier text. A
   call completes at its `content-block-finish`. `invalid_tool_call`, an `error`
-  event, and a call left open at `message-finish` or EOF fail the read. The
+  event, and a call left open at `message-finish` or EOF fail the read. Server
+  tool call blocks are skipped, including one that finishes as
+  `invalid_tool_call` because its input was cut off at `max_tokens`. The
   LangGraph example adds `readRunToolInputs`, which reads every model call of a
   v3 run at the same time. Integration errors from these events now report
   their `eventType`.

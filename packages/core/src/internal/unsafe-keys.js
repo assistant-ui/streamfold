@@ -1,4 +1,5 @@
 import { streamError } from "./errors.js";
+import { pathOf } from "./patch-paths.js";
 
 // The message names the rule, never the offending path or value, because both
 // come from the tool's argument text.
@@ -15,7 +16,9 @@ const isUnsafeKey = (key, parentKey) =>
 
 // A whole-document push arrives as one root `set`, so its keys are in the value
 // rather than in any patch path. Both are checked.
-export const hasUnsafeKey = ({ path, value }) => {
+export const hasUnsafeKey = (change) => {
+  const path = pathOf(change);
+  const { value } = change;
   for (let index = 0; index < path.length; index++) {
     if (isUnsafeKey(path[index], path[index - 1])) return true;
   }

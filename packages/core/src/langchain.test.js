@@ -367,3 +367,80 @@ test("LangChain stream events ignore server tool calls and report stray tool del
   assert.deepEqual(textOnly.finish(), []);
   assert.deepEqual(text, ["NO_TOOL_EVENTS"]);
 });
+
+// A web search cut off at `max_tokens`, as `convertAnthropicStream` in
+// @langchain/anthropic 1.6.5 and 1.6.7 emits it (dist/utils/stream_events.js:
+// `mapBlockToContentBlock` starts a `server_tool_use` block as
+// `server_tool_call_chunk`, and `finalizeBlock` finishes input that doesn't
+// parse as `invalid_tool_call`). Captured offline from `ChatAnthropic` with a
+// stub client replaying Anthropic stream events.
+const serverStart = (index, id) => ({
+  event: "content-block-start",
+  index,
+  content: { type: "server_tool_call_chunk", id, name: "web_search", args: "", index },
+});
+const serverCutOff = (index, id, args) => ({
+  event: "content-block-finish",
+  index,
+  content: {
+    type: "invalid_tool_call",
+    id,
+    name: "web_search",
+    args,
+    error: "Failed to parse tool call arguments as JSON",
+  },
+});
+
+test("LangChain stream events skip a server tool call cut off mid-input", () => {
+  const server = (index) => [
+    serverStart(index, "srvtoolu_1"),
+    slice(index, '{"query":'),
+    slice(index, '"weather in Pa'),
+    serverCutOff(index, "srvtoolu_1", '{"query":"weather in Pa'),
+  ];
+  const client = (index) => [
+    blockStart(index, "toolu_1"),
+    slice(index, '{"city":'),
+    slice(index, '"Paris"}'),
+    blockFinish(index, "toolu_1", { city: "Paris" }),
+  ];
+  for (const events of [[...client(0), ...server(1)], [...server(0), ...client(1)]]) {
+    const pool = createStructuredStreamPool();
+    const diagnostics = [];
+    const stream = langchainStreamEvents(pool, { onDiagnostic: (d) => diagnostics.push(d.code) });
+    for (const event of [messageStart, ...events, { event: "message-finish", reason: "length" }]) {
+      stream.pushAll(event);
+    }
+    assert.deepEqual(stream.finish().map(({ id, value }) => [id, value]), [["toolu_1", { city: "Paris" }]]);
+    assert.deepEqual(diagnostics, []);
+    assert.equal(pool.size, 0);
+  }
+
+  // A client call cut off the same way still fails, with or without a server
+  // tool call beside it, and so does `invalid_tool_call` for any other block.
+  for (const events of [
+    [...server(0), blockStart(1, "toolu_1"), slice(1, '{"city":"Pa'), invalid(1, "toolu_1", '{"city":"Pa')],
+    [{ event: "content-block-start", index: 0, content: { type: "text", text: "" } }, invalid(0, "toolu_1", "")],
+  ]) {
+    const pool = createStructuredStreamPool();
+    const stream = langchainStreamEvents(pool);
+    assert.throws(() => {
+      for (const event of events) stream.pushAll(event);
+    }, { code: "INTEGRATION_ERROR", id: "toolu_1", message: /toolu_1 as invalid_tool_call/ });
+    assert.equal(pool.size, 0);
+  }
+});
+
+test("LangChain stream events ignore a server tool call left open at message-finish or EOF", () => {
+  for (const end of ["message-finish", "eof"]) {
+    const diagnostics = [];
+    const stream = langchainStreamEvents(createStructuredStreamPool(), {
+      onDiagnostic: (d) => diagnostics.push(d.code),
+    });
+    stream.pushAll(serverStart(0, "srvtoolu_1"));
+    stream.pushAll(slice(0, '{"query":"wea'));
+    if (end === "message-finish") stream.pushAll(messageFinish);
+    assert.deepEqual(stream.finish(), []);
+    assert.deepEqual(diagnostics, ["NO_TOOL_EVENTS"]);
+  }
+});

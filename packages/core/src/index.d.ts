@@ -100,6 +100,7 @@ export type StructuredStreamErrorCode =
   | "LIVE_SNAPSHOT_MODIFIED"
   | "UNSAFE_KEY"
   | "INTEGRATION_ERROR"
+  | "WASM_OUT_OF_MEMORY"
   | "WASM_TRAP"
   | "WASM_COMPILE_BLOCKED"
   | "WASM_UNAVAILABLE";
