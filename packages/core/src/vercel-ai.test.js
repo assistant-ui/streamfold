@@ -312,3 +312,115 @@ test("Vercel final inputs stay authoritative after empty argument text", () => {
   partial.pushAll({ type: "tool-input-delta", id: "partial", delta: '{"city":' });
   assert.throws(() => partial.pushAll({ type: "tool-input-end", id: "partial" }), { code: "INCOMPLETE_JSON" });
 });
+
+// ai marks OpenAI custom (free-form) tool input with `inputEncoding: "text"`:
+// raw text deltas and a final string input, so there is no JSON to read.
+const patch = "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch";
+const textEncodedEvents = (format, { inStep, closed = true, final = "valid" }) => {
+  const ui = format === "ui";
+  const key = ui ? "toolCallId" : "id";
+  const delta = (id, text) => ({ type: "tool-input-delta", [key]: id, [ui ? "inputTextDelta" : "delta"]: text });
+  const call = (id, toolName, text, input) => [
+    { type: "tool-input-start", [key]: id, toolName, ...(toolName === "apply_patch" ? { inputEncoding: "text" } : {}) },
+    delta(id, text.slice(0, 9)),
+    delta(id, text.slice(9)),
+    ...(!closed && toolName === "apply_patch" ? [] : [
+      ...(ui ? [] : [{ type: "tool-input-end", id }]),
+      final === "invalid" && toolName === "apply_patch"
+        ? ui
+          ? { type: "tool-input-error", toolCallId: id, toolName, input, errorText: "Invalid input" }
+          : { type: "tool-call", toolCallId: id, toolName, input, invalid: true, error: new Error("Invalid input") }
+        : { type: ui ? "tool-input-available" : "tool-call", toolCallId: id, toolName, input },
+    ]),
+  ];
+  return [
+    ...(inStep ? [{ type: "start-step" }] : []),
+    ...call("w1", "weather", '{"city":"Paris"}', { city: "Paris" }),
+    ...call("p1", "apply_patch", patch, patch),
+    ...call("w2", "weather", '{"city":"Rome"}', { city: "Rome" }),
+    ...(inStep ? [{ type: "finish-step", ...(ui ? {} : { finishReason: closed ? "tool-calls" : "length" }) }] : []),
+    ...(inStep ? [{ type: "finish", finishReason: closed ? "tool-calls" : "length" }] : []),
+  ];
+};
+
+test("Vercel skips text-encoded tool inputs and keeps reading JSON calls", async () => {
+  for (const format of ["full", "ui"]) {
+    for (const inStep of [true, false]) {
+      for (const closed of [true, false]) {
+        for (const final of ["valid", "invalid"]) {
+          for (const snapshots of ["live", "immutable"]) {
+            const diagnostics = [];
+            const updates = [];
+            for await (const update of readStructured(textEncodedEvents(format, { inStep, closed, final }), {
+              integration: vercelAI,
+              limits: { snapshots },
+              onDiagnostic: (value) => diagnostics.push(value),
+            })) {
+              updates.push([update.type, update.id, update.type === "complete" ? update.value : undefined]);
+            }
+            const label = `${format} ${inStep ? "in" : "outside"} step, ${closed ? "closed" : "cut off"}, ${final} final input`;
+            assert.deepEqual(updates.filter(([, id]) => id === "p1"), [], label);
+            assert.deepEqual(updates.filter(([type]) => type === "complete"), [
+              ["complete", "w1", { city: "Paris" }],
+              ["complete", "w2", { city: "Rome" }],
+            ], label);
+            assert.ok(updates.some(([type, id]) => type === "update" && id === "w2"), label);
+            assert.deepEqual(diagnostics.map(({ code, id, adapter, eventType, message }) => ({ code, id, adapter, eventType, message })), [{
+              code: "SKIPPED_TOOL_CALL",
+              id: "p1",
+              adapter: "vercel-ai",
+              eventType: "tool-input-start",
+              message: 'Tool input uses inputEncoding "text", not JSON; the call is skipped',
+            }], label);
+          }
+        }
+      }
+    }
+  }
+});
+
+test("Vercel skipped text inputs leave nothing for later events or finish to trip on", () => {
+  const summary = (updates) => updates.map(({ type, id }) => [type, id]);
+  const diagnostics = [];
+  const pool = createStructuredStreamPool();
+  const stream = vercelAI(pool, { onDiagnostic: (value) => diagnostics.push(value.code) });
+  stream.pushAll({ type: "start-step" });
+  // No argument text and no tool-input-end: an empty JSON call here would fail the step.
+  assert.deepEqual(stream.pushAll({ type: "tool-input-start", id: "p1", toolName: "apply_patch", inputEncoding: "text" }), []);
+  assert.equal(pool.size, 0);
+  assert.deepEqual(stream.pushAll({ type: "finish-step", finishReason: "length" }), []);
+  // Repeated and late events for the skipped call stay ignored, as do its errors.
+  for (const event of [
+    { type: "tool-input-delta", id: "p1", delta: "*** Begin" },
+    { type: "tool-input-end", id: "p1" },
+    { type: "tool-call", toolCallId: "p1", toolName: "apply_patch", input: patch },
+    { type: "tool-call", toolCallId: "p1", toolName: "apply_patch", input: patch },
+    { type: "tool-input-available", toolCallId: "p1", toolName: "apply_patch", input: patch },
+    { type: "tool-input-error", toolCallId: "p1", toolName: "apply_patch", input: patch, errorText: "Invalid input" },
+  ]) {
+    assert.deepEqual(stream.pushAll(event), [], event.type);
+  }
+  assert.equal(pool.size, 0);
+  assert.deepEqual(stream.pushAll({ type: "finish", finishReason: "length" }), []);
+  assert.deepEqual(stream.finish(), []);
+  // A recognized but skipped call is not "no tool events".
+  assert.deepEqual(diagnostics, ["SKIPPED_TOOL_CALL"]);
+
+  // An explicit JSON start reuses a skipped ID; JSON input errors stay terminal.
+  const reused = vercelAI();
+  reused.pushAll({ type: "tool-input-start", id: "p1", toolName: "apply_patch", inputEncoding: "text" });
+  reused.pushAll({ type: "tool-input-start", id: "p1", toolName: "weather", inputEncoding: "json" });
+  assert.deepEqual(summary(reused.pushAll({ type: "tool-input-delta", id: "p1", delta: '{"city":"Paris"}' })), [["update", "p1"]]);
+  assert.throws(
+    () => reused.pushAll({ type: "tool-call", toolCallId: "p1", toolName: "weather", input: {}, invalid: true, error: new Error("Invalid input") }),
+    { message: "Invalid input", code: "INTEGRATION_ERROR", id: "p1" },
+  );
+
+  // A text-encoded start for an open JSON call is still a duplicate start.
+  const duplicate = vercelAI();
+  duplicate.pushAll({ type: "tool-input-start", id: "w1", toolName: "weather" });
+  assert.throws(
+    () => duplicate.pushAll({ type: "tool-input-start", id: "w1", toolName: "apply_patch", inputEncoding: "text" }),
+    { code: "DUPLICATE_STREAM", id: "w1" },
+  );
+});

@@ -1,15 +1,86 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createStructuredStream, createStructuredStreamPool } from "./index.js";
+import {
+  createStructuredStream,
+  createStructuredStreamPool,
+  defineAdapter,
+  isStructuredStreamError,
+} from "./index.js";
 
-const expectMissingPath = (run) => {
+const expectModifiedSnapshot = (run) => {
   let failure;
   assert.throws(run, (error) => {
     failure = error;
-    return error instanceof TypeError && /own property/.test(error.message);
+    return (
+      error instanceof TypeError &&
+      isStructuredStreamError(error) &&
+      error.code === "LIVE_SNAPSHOT_MODIFIED"
+    );
   });
+  assert.match(failure.message, /snapshots: "immutable"/);
   return failure;
 };
+
+const expectMissingPath = (run) => {
+  const failure = expectModifiedSnapshot(run);
+  assert.match(failure.message, /deleted/);
+  return failure;
+};
+
+const deepFreeze = (value) => {
+  if (value !== null && typeof value === "object") {
+    for (const child of Object.values(value)) deepFreeze(child);
+    Object.freeze(value);
+  }
+  return value;
+};
+
+test("a frozen, sealed, or non-extensible live snapshot fails with LIVE_SNAPSHOT_MODIFIED", () => {
+  for (const [lock, prefix, suffix] of [
+    [deepFreeze, '{"secretKey":"secret val', 'ue"}'],
+    [deepFreeze, '{"a":1,', '"secretKey":"secret value"}'],
+    [deepFreeze, '{"rows":["x",', '"secret value"]}'],
+    [deepFreeze, '{"row":{"a":1', ',"secretKey":true}}'],
+    [Object.seal, '{"secretKey":"secret val', 'ue"}'],
+    [Object.preventExtensions, '{"a":1,', '"secretKey":"secret value"}'],
+  ]) {
+    const stream = createStructuredStream();
+    try {
+      lock(stream.push(prefix).partialValue);
+      const failure = expectModifiedSnapshot(() => stream.push(suffix));
+      assert.match(failure.message, /frozen/);
+      assert.equal(failure.operation, "push");
+      // The engine's own TypeError names the property key, which comes from the
+      // argument text, so it is not attached.
+      assert.equal(failure.cause, undefined);
+      assert.doesNotMatch(failure.message, /secret/i);
+      assert.throws(() => stream.push(""), (error) => error === failure);
+      assert.throws(() => stream.finish(), (error) => error === failure);
+    } finally {
+      stream.dispose();
+    }
+  }
+});
+
+test("a frozen live snapshot releases its pool call and keeps its code through adapters", () => {
+  const pool = createStructuredStreamPool();
+  deepFreeze(pool.start("a", '{"text":"a').partialValue);
+  const failure = expectModifiedSnapshot(() => pool.push("a", 'b"}'));
+  assert.equal(failure.id, "a");
+  assert.equal(failure.operation, "push");
+  assert.equal(pool.size, 0);
+
+  const stream = defineAdapter((operations) => operations)();
+  const [, update] = stream.pushAll([
+    { type: "start", id: "a" },
+    { type: "delta", id: "a", text: '{"text":"a' },
+  ]);
+  deepFreeze(update.partialValue);
+  const adapted = expectModifiedSnapshot(() =>
+    stream.pushAll([{ type: "delta", id: "a", text: 'b"}' }]),
+  );
+  assert.equal(adapted.adapter, "custom");
+});
 
 test("deleted live containers cannot redirect patches into Object.prototype", () => {
   const marker = "streamfoldDeletedContainerProbe";

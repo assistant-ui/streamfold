@@ -5,6 +5,10 @@ import { createIntegration } from "./internal/integration.js";
 export const langchain = (pool = createStructuredStreamPool(), options) => {
   const idsByIndex = new Map();
   const emptyArguments = new Set();
+  // Indexes held by a server tool call. LangChain's Anthropic integration gives
+  // a `server_tool_use` block no tool call chunk, only a content block at its
+  // index, and its input then arrives as chunks with that index and no id.
+  const serverIndexes = new Set();
 
   const finishCall = (complete, id) => {
     const result = complete(id, emptyArguments.has(id) ? () => "{}" : undefined);
@@ -16,6 +20,14 @@ export const langchain = (pool = createStructuredStreamPool(), options) => {
     pool,
     (message, calls) => {
       let update;
+      for (const block of Array.isArray(message.content) ? message.content : []) {
+        if (block?.type !== "server_tool_use" || block.index === undefined) continue;
+        // The server tool call takes the index, as a new id would.
+        const id = idsByIndex.get(block.index);
+        if (id !== undefined) update = finishCall(calls.complete, id);
+        idsByIndex.delete(block.index);
+        serverIndexes.add(block.index);
+      }
       for (const chunk of message.tool_call_chunks ?? []) {
         let id = idsByIndex.get(chunk.index);
         if (chunk.id && chunk.id !== id) {
@@ -23,7 +35,10 @@ export const langchain = (pool = createStructuredStreamPool(), options) => {
           // call, so the previous call is finished before the index moves on.
           if (id !== undefined) update = finishCall(calls.complete, id);
           id = chunk.id;
-          if (chunk.index !== undefined) idsByIndex.set(chunk.index, id);
+          if (chunk.index !== undefined) {
+            idsByIndex.set(chunk.index, id);
+            serverIndexes.delete(chunk.index);
+          }
           if (!calls.has(id)) {
             update = calls.start(id);
             emptyArguments.add(id);
@@ -32,7 +47,7 @@ export const langchain = (pool = createStructuredStreamPool(), options) => {
         if (id !== undefined && chunk.args) {
           if (chunk.args.trim() !== "") emptyArguments.delete(id);
           update = calls.push(id, chunk.args);
-        } else if (id === undefined && chunk.args) {
+        } else if (id === undefined && chunk.args && !serverIndexes.has(chunk.index)) {
           calls.unmatched("Arguments delta has no matching tool call index");
         }
       }
@@ -43,12 +58,14 @@ export const langchain = (pool = createStructuredStreamPool(), options) => {
       for (const id of pool.activeIds) finishCall(complete, id);
       idsByIndex.clear();
       emptyArguments.clear();
+      serverIndexes.clear();
     },
     "langchain",
     options,
     () => {
       idsByIndex.clear();
       emptyArguments.clear();
+      serverIndexes.clear();
     },
   );
 };
@@ -64,15 +81,20 @@ const callError = (message, id, cause) =>
 
 const isToolBlock = (content) =>
   content?.type === "tool_call_chunk" || content?.type === "tool_call";
+const isServerToolBlock = (content) =>
+  content?.type === "server_tool_call_chunk" || content?.type === "server_tool_call";
+// An open server tool call block. The provider runs these calls, so they are
+// skipped like other non-tool blocks, including how they finish.
+const SERVER_TOOL = Symbol("server tool call");
 
 /**
  * Reads `ChatModelStreamEvent`s from `@langchain/core`: one handle from
  * LangGraph's `run.messages`, or one chat model's `streamEvents()` stream.
  */
 export const langchainStreamEvents = (pool = createStructuredStreamPool(), options) => {
-  // Open content blocks by index. A tool block holds its call; any other block
-  // is null, so its deltas (server tool calls use `tool-call-delta` too) are
-  // not reported as unmatched.
+  // Open content blocks by index. A tool block holds its call; a server tool
+  // call block is SERVER_TOOL and any other block is null, so their deltas
+  // (server tool calls use `tool-call-delta` too) are not reported as unmatched.
   const blocks = new Map();
   const seenIds = new Set();
   const clear = () => {
@@ -88,7 +110,7 @@ export const langchainStreamEvents = (pool = createStructuredStreamPool(), optio
       );
     }
     if (!isToolBlock(content)) {
-      blocks.set(index, null);
+      blocks.set(index, isServerToolBlock(content) ? SERVER_TOOL : null);
       return undefined;
     }
     if (!Number.isSafeInteger(index) || index < 0) {
@@ -140,7 +162,7 @@ export const langchainStreamEvents = (pool = createStructuredStreamPool(), optio
       }
       return undefined;
     }
-    if (block === null) return undefined;
+    if (block === null || block === SERVER_TOOL) return undefined;
     // A block's args arrive as appended slices or as snapshots, never both.
     if (delta?.type === "tool-call-delta") {
       if (block.form === "snapshot") {
@@ -200,6 +222,12 @@ export const langchainStreamEvents = (pool = createStructuredStreamPool(), optio
 
   const finish = ({ index, content }, calls) => {
     const block = blocks.get(index);
+    if (block === SERVER_TOOL) {
+      // A server tool call whose input was cut off, for example at
+      // `max_tokens`, finishes as `invalid_tool_call`; it isn't ours to run.
+      blocks.delete(index);
+      return undefined;
+    }
     if (content?.type === "invalid_tool_call") {
       const id = block?.id ?? content.id;
       const reason = typeof content.error === "string" && content.error !== "" ? `: ${content.error}` : "";
@@ -248,7 +276,7 @@ export const langchainStreamEvents = (pool = createStructuredStreamPool(), optio
 
   const assertFinished = (describe, cause) => {
     for (const block of blocks.values()) {
-      if (block !== null) throw callError(describe(block.id), block.id, cause);
+      if (block !== null && block !== SERVER_TOOL) throw callError(describe(block.id), block.id, cause);
     }
     blocks.clear();
   };

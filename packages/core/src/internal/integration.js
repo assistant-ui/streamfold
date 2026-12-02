@@ -4,8 +4,58 @@ import {
   streamError,
 } from "./errors.js";
 import { emitDiagnostic } from "./diagnostics.js";
+import { describe, invalidOptions, isOptionsObject } from "./options.js";
 
 const integrationStates = new WeakMap();
+
+// Exported factory names, so argument errors can show the corrected call.
+const factoryNames = {
+  "ag-ui": "agUI",
+  anthropic: "anthropic",
+  "assistant-ui": "assistantUI",
+  bedrock: "bedrock",
+  cohere: "cohere",
+  gemini: "gemini",
+  langchain: "langchain",
+  "langchain-stream-events": "langchainStreamEvents",
+  "mistral-chat": "mistralChat",
+  "mistral-conversations": "mistralConversations",
+  openai: "openAI",
+  "openai-agents": "openAIAgents",
+  "openai-chat-completions": "openAIChatCompletions",
+  openrouter: "openRouter",
+  pi: "pi",
+  strands: "strands",
+  "vercel-ai": "vercelAI",
+};
+// Checked by shape rather than class, so a pool from another copy of the
+// package still works.
+const poolMethods = ["start", "push", "finish", "abort", "has"];
+
+// Reports every invalid argument at once, before any event arrives, instead of
+// failing on the first event with an unrelated error.
+const assertArguments = (pool, adapter, options) => {
+  const name = factoryNames[adapter];
+  const issues = [];
+  if (!poolMethods.every((method) => typeof pool?.[method] === "function")) {
+    issues.push(
+      `\`${name}\` takes a StructuredStreamPool or undefined as its first argument (received ${describe(pool)}); pass limits to \`createStructuredStreamPool(limits)\`, or as \`limits\` to \`readStructured\`, and options as the second argument: \`${name}(createStructuredStreamPool(limits), { onDiagnostic })\``,
+    );
+  }
+  if (!isOptionsObject(options)) {
+    issues.push(`\`${name}\` options must be an object or undefined (received ${describe(options)})`);
+  } else if (options.onDiagnostic !== undefined && typeof options.onDiagnostic !== "function") {
+    issues.push(
+      `\`onDiagnostic\` must be a function or undefined (received ${describe(options.onDiagnostic)})`,
+    );
+  }
+  if (issues.length > 0) {
+    throw invalidOptions(
+      issues.map((message) => ({ message, range: false })),
+      { adapter },
+    );
+  }
+};
 
 export const clearCompletionHistory = (stream) => {
   const state = integrationStates.get(stream);
@@ -28,6 +78,7 @@ export const createIntegration = (
   options = {},
   clearActive,
 ) => {
+  assertArguments(pool, adapter, options);
   const completed = [];
   const completedIds = new Set();
   let failure;
@@ -80,6 +131,11 @@ export const createIntegration = (
     has: (id) => pool.has(id),
     complete,
     unmatched,
+    // A recognized call the adapter cannot parse still counts as a tool event.
+    skipped(message, id) {
+      matched = true;
+      diagnose({ code: "SKIPPED_TOOL_CALL", message, id });
+    },
   };
 
   const fail = (error) => {
