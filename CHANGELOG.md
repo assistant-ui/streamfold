@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Keep a push that leaves a deep document open from running Node out of
+  memory. Every patch copied its whole path, so a push's heap grew with its
+  values times their depth: on Node 24, 0.19 MiB of numbers nested 128 deep
+  retained 226 MiB, and 1.9 MiB ran out of memory under
+  `--max-old-space-size=512`, far below the 16 MiB `maxBytes` default.
+  Patches under the same prefix now share a path deeper than eight segments
+  and build its array when `path` is first read. The 0.19 MiB push retains
+  30 MiB, as it does at depth 1, and the 1.9 MiB push completes in a 404 MiB
+  heap. Patch shapes, values, and order are unchanged. A deep `path` is an
+  own getter, so `console.log` shows it as `[Getter/Setter]`; see `API.md`.
 - Free a long string's buffers once its patch is read, so unfinished streams
   no longer use up the Wasm memory that every stream in a process shares. A
   push of string text kept its UTF-8 copy and UTF-16 text until the string

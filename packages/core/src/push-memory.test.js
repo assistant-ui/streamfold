@@ -90,6 +90,43 @@ test("a push that leaves the root open keeps per-value patches across batches", 
   assert.ok(grown < 16 * MiB, `Wasm memory grew by ${grown} bytes for a 2 MB open push`);
 });
 
+test("a push that leaves a deep document open holds each path prefix once", () => {
+  // Each change used to copy its whole path, so values nested 128 deep
+  // retained about seven times the heap of the same values at depth 1, and a
+  // 1.9 MiB push ran out of a 512 MiB heap. The deep push is compared with the
+  // shallow one in the same process, so the bound does not depend on the engine.
+  const output = execFileSync(process.execPath, ["--expose-gc", "--input-type=module", "-e", `
+    import { createStructuredStream } from ${JSON.stringify(indexUrl)};
+    const values = 10_000;
+    const retained = (depth, snapshots) => {
+      const stream = createStructuredStream({ snapshots });
+      const text = "[".repeat(depth) + "1,".repeat(values);
+      gc();
+      gc();
+      const before = process.memoryUsage().heapUsed;
+      const update = stream.push(text);
+      gc();
+      gc();
+      const after = process.memoryUsage().heapUsed;
+      if (update.changes.length !== depth + values * 2) throw new Error("unexpected changes");
+      stream.dispose();
+      return after - before;
+    };
+    console.log(JSON.stringify({
+      shallow: retained(1, "live"),
+      live: retained(128, "live"),
+      immutable: retained(128, "immutable"),
+    }));
+  `], { encoding: "utf8", timeout: 60_000 });
+  const { shallow, live, immutable } = JSON.parse(output);
+  for (const [mode, deep] of Object.entries({ live, immutable })) {
+    assert.ok(
+      deep < shallow * 1.5,
+      `a ${mode} push nested 128 deep retained ${deep} bytes, against ${shallow} at depth 1`,
+    );
+  }
+});
+
 test("unsafe keys after many patch batches are still rejected in a whole-document push", () => {
   const padding = Array.from({ length: 50_000 }, (_, i) => i % 10).join(",");
   for (const tail of ['{"__proto__":{"polluted":true}}', '{"constructor":{"prototype":{"polluted":true}}}']) {

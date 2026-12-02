@@ -1,5 +1,6 @@
 import { wasmBinaryBase64 } from "./wasm-binary.js";
 import { streamError } from "./errors.js";
+import { changePath, createChange, createMarker } from "./patch-paths.js";
 
 const DEPTH_MASK = 0x00ff_ffff;
 const COMPLETE_FLAG = 1 << 24;
@@ -267,14 +268,15 @@ const readPathString = (view, cursor, length) => {
 
 // Each encoded path repeats only the segments after the prefix it shares with
 // the previous path, so key strings are decoded once and shared between patches.
-// Every patch gets its own copy because callers may mutate `change.path`.
-const readPath = (parser, view, cursor, copy = true) => {
+// The returned array is the parser's own; `changePath` gives a change its path.
+const readPath = (parser, view, cursor) => {
   const shared = view.getUint16(cursor.offset, true);
   const length = view.getUint16(cursor.offset + 2, true);
   cursor.offset += 4;
   if (length === 0) return [];
   const path = parser.lastPath;
   while (path.length > shared) path.pop();
+  if (parser.pathNodes.length > shared) parser.pathNodes.length = shared;
   for (let index = shared; index < length; index++) {
     const kind = view.getUint8(cursor.offset++);
     if (kind === 0) {
@@ -288,7 +290,7 @@ const readPath = (parser, view, cursor, copy = true) => {
       cursor.offset += 4;
     }
   }
-  return copy ? path.slice() : path;
+  return path;
 };
 
 const readNumber = (view, cursor) => {
@@ -330,7 +332,7 @@ const setOwn = (target, key, value) => {
 const readDocument = (parser, view, cursor, length, containers) => {
   while (cursor.offset < length) {
     const operation = view.getUint8(cursor.offset++);
-    const path = readPath(parser, view, cursor, false);
+    const path = readPath(parser, view, cursor);
     const depth = path.length;
     let value;
     if (operation === PATCH_SET_OBJECT) {
@@ -411,33 +413,31 @@ const readBatch = (parser, complete, read) => {
 
   while (cursor.offset < length) {
     const operation = view.getUint8(cursor.offset++);
-    const path = readPath(parser, view, cursor);
+    const path = changePath(readPath(parser, view, cursor), parser.pathNodes);
     if (operation === PATCH_SET_OBJECT) {
-      patches.push({ op: "set", path, value: {} });
+      patches.push(createChange("set", path, {}));
     } else if (operation === PATCH_SET_ARRAY) {
-      patches.push({ op: "set", path, value: [] });
+      patches.push(createChange("set", path, []));
     } else if (operation === PATCH_SET_STRING) {
-      patches.push({ op: "set", path, value: "" });
+      patches.push(createChange("set", path, ""));
     } else if (operation === PATCH_APPEND_STRING) {
       const units = view.getUint32(cursor.offset, true);
       cursor.offset += 4;
-      patches.push({
-        op: "append",
-        path,
-        value: readAppendString(view, cursor, units),
-      });
+      patches.push(
+        createChange("append", path, readAppendString(view, cursor, units)),
+      );
     } else if (operation === PATCH_SET_NUMBER) {
-      patches.push({ op: "set", path, value: readNumber(view, cursor) });
+      patches.push(createChange("set", path, readNumber(view, cursor)));
     } else if (operation === PATCH_SET_TRUE) {
-      patches.push({ op: "set", path, value: true });
+      patches.push(createChange("set", path, true));
     } else if (operation === PATCH_SET_FALSE) {
-      patches.push({ op: "set", path, value: false });
+      patches.push(createChange("set", path, false));
     } else if (operation === PATCH_SET_NULL) {
-      patches.push({ op: "set", path, value: null });
+      patches.push(createChange("set", path, null));
     } else if (operation === PATCH_COMPLETE) {
-      patches.push({ op: "complete", path });
+      patches.push(createMarker("complete", path));
     } else if (operation === PATCH_INVALIDATE) {
-      patches.push({ op: "invalidate", path });
+      patches.push(createMarker("invalidate", path));
     } else {
       throw new Error(`Unknown Rust patch operation: ${operation}`);
     }
@@ -466,6 +466,7 @@ export const createWasmParser = ({ maxBytes, maxDepth }) => {
     maxDepth,
     pendingHighSurrogate: "",
     lastPath: [],
+    pathNodes: [],
   };
 };
 
