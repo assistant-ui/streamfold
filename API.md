@@ -507,6 +507,25 @@ composable integration value:
 | `streamfold/strands` (unreleased) | `strands` (Strands Agents) |
 | `streamfold/ag-ui` | `agUI` |
 
+Each factory checks its arguments when called, before any event arrives.
+`pool` must be a `StructuredStreamPool` or `undefined`; a pool is recognized by
+its methods, so one from another copy of Streamfold works. `options` must be an
+object or `undefined`, and `onDiagnostic` a function or `undefined`. Limits
+belong to the pool, not to `options`. Anything else throws one `INVALID_OPTIONS`
+`TypeError` that lists every problem and sets `adapter`:
+
+```ts
+anthropic({ maxBytes: 1024 });
+// TypeError: `anthropic` takes a StructuredStreamPool or undefined as its first
+// argument (received an object); pass limits to `createStructuredStreamPool(limits)`,
+// or as `limits` to `readStructured`, and options as the second argument:
+// `anthropic(createStructuredStreamPool(limits), { onDiagnostic })`
+
+anthropic(createStructuredStreamPool({ maxBytes: 1024 }), { onDiagnostic });
+```
+
+Other option keys are ignored, as they are for pools and scanners.
+
 The Pi integration accepts native `AssistantMessageEvent` streams. It reads
 the call ID at `partial.content[contentIndex]` on `toolcall_start` and routes
 each `toolcall_delta` to that call. If a provider supplies the ID late, the
@@ -1099,12 +1118,13 @@ These fail with `INTEGRATION_ERROR` and abort every pending call:
   reads arguments from `raw`. The SDK also defaults an omitted `output_index`
   to 0, so parallel calls without it fail as a changed call.
 
-Create one integration per response. `mistralConversations(pool, options)`
-throws `INVALID_OPTIONS` at creation, listing every problem, when `pool` isn't
-a `StructuredStreamPool` (for example, limits passed in its place) or when
-`options` or `onDiagnostic` has the wrong type. After `finish()`, `pushAll`
-throws `INTEGRATION_ERROR`. After `readStructured` disposes the integration,
-`pushAll` and `finish()` throw `STREAM_DISPOSED`. A second successful
+Create one integration per response. Like every built-in integration,
+`mistralConversations(pool, options)` throws `INVALID_OPTIONS` at creation,
+listing every problem, when `pool` isn't a `StructuredStreamPool` (for example,
+limits passed in its place) or when `options` or `onDiagnostic` has the wrong
+type. After `finish()`, `pushAll` throws `INTEGRATION_ERROR`. After
+`readStructured` disposes the integration, `pushAll` and `finish()` throw
+`STREAM_DISPOSED`. A second successful
 `finish()` returns the completion history, like other built-in adapters.
 Text, built-in tool executions, and agent handoffs produce no updates. See the
 [Mistral conversations example](examples/README.md#mistral-conversations).
@@ -1362,7 +1382,10 @@ one such runtime. It is a plain `Error`, thrown and reported from the same
 places as `WASM_COMPILE_BLOCKED`, and nothing is cached. Remove `--jitless`, or
 run Streamfold in a runtime with WebAssembly support.
 
-`onDiagnostic` is optional; nothing is logged by default. Diagnostics include
+`onDiagnostic` is optional; nothing is logged by default. A built-in
+integration throws `INVALID_OPTIONS` when it is created with an `onDiagnostic`
+that isn't a function or `undefined`. `readStructured` rejects one passed beside
+`integration` itself, before it creates the integration. Diagnostics include
 `code`, `message`, `adapter`, and relevant event/call context:
 
 - `NO_TOOL_EVENTS`: emitted once at `finish()` after events were consumed but

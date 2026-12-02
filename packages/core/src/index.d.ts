@@ -145,6 +145,11 @@ export interface StructuredStreamIntegration<Event, Id = string> {
   (pool?: StructuredStreamPool<Id>): EventStructuredStream<Event, Id>;
 }
 
+/**
+ * Built-in integrations throw one `INVALID_OPTIONS` error when called with a
+ * `pool` that isn't a `StructuredStreamPool`, such as limits or options passed
+ * in its place, or with an `options` or `onDiagnostic` of the wrong type.
+ */
 export interface BatchStructuredStreamIntegration<Event, Id = string> {
   (
     pool?: StructuredStreamPool<Id>,
