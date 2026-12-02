@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Read Chat Completions tool calls that have no `index`, or `index: null`, as
+  Gemini's OpenAI-compatible endpoint, Fireworks, and Cerebras can send. These
+  failed with "tool.index must be a nonnegative integer". A chunk with a new
+  nonempty ID starts a call, and a chunk with neither index nor ID continues
+  the latest open call. Rather than guess, the read fails with
+  `INTEGRATION_ERROR` when such a chunk could belong to another call: another
+  open call is still incomplete, the chunk names a function but has no ID, or
+  it adds argument text to a call that is already complete.
+  `openAIAgents`, `openRouter`, and `mistralChat` share this handler.
+- **Behavior change:** a new tool call ID at an index whose call already holds
+  complete JSON now completes that call and starts the new one. LiteLLM numbers
+  each chunk's calls from 0 when the upstream sends no index, and the Mistral
+  SDK fills a missing index with 0, so separate calls arrive at index 0. These
+  failed with "tool id changed". When the earlier call's JSON is incomplete, or
+  is a number or a bare literal such as `true`, the read still fails.
 - **Behavior change:** `gemini` keeps function calls open across the
   continuation hops of `@google/genai`'s `automatic_continuation`, which is on
   by default. The SDK yields an intermediate `interaction.completed` with
