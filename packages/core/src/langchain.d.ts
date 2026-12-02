@@ -14,6 +14,11 @@ export interface LangChainToolCallChunk {
 }
 
 export interface LangChainToolCallMessage {
+  /**
+   * Read only for Anthropic `server_tool_use` blocks: their input arrives as
+   * tool call chunks at the block's `index` with no `id`, and is skipped.
+   */
+  readonly content?: unknown;
   readonly tool_call_chunks?: readonly LangChainToolCallChunk[] | undefined;
 }
 
@@ -81,7 +86,8 @@ export type LangChainStreamEvent =
  * `content-block-finish` with a `tool_call`; with no argument text, the
  * finished `args` object is used. `invalid_tool_call`, an `error` event, and a
  * call still open at `message-finish` or EOF fail the read. Text, reasoning,
- * and server tool call blocks are ignored. This adapter never executes tools.
+ * and server tool call blocks are ignored, including a server tool call cut
+ * off as `invalid_tool_call`. This adapter never executes tools.
  * @example
  * const run = await graph.streamEvents(input, { version: "v3", signal });
  * for await (const message of run.messages) {
