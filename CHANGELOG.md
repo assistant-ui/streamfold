@@ -17,6 +17,30 @@
   SDK fills a missing index with 0, so separate calls arrive at index 0. These
   failed with "tool id changed". When the earlier call's JSON is incomplete, or
   is a number or a bare literal such as `true`, the read still fails.
+- **Behavior change:** `gemini` keeps function calls open across the
+  continuation hops of `@google/genai`'s `automatic_continuation`, which is on
+  by default. The SDK yields an intermediate `interaction.completed` with
+  status `requires_continuation` when a hop stops at the per-request decode
+  limit. The adapter completed every call there, so a call cut off mid-arguments
+  failed with `INCOMPLETE_JSON` before the next hop arrived. Now
+  `requires_continuation` and `in_progress` end only the hop. Calls finalize at
+  `completed`, `requires_action`, `idle`, or no status. Step indices route
+  events only within their hop, so a restarted index can't reach an earlier
+  hop's call. A cut-off call continues when a later hop starts a function call
+  with the same `id`. These now fail with `INTEGRATION_ERROR`: a cut-off call
+  that is never resumed, a resuming `step.start` with argument text, EOF after
+  a continuation status (the `cause` carries the `continuation_token`), and an
+  `interaction.completed` with status `queued` or an unrecognized status,
+  which previously completed pending calls.
+- Skip Anthropic server tool input, such as a web search, in `langchain()`.
+  `@langchain/anthropic` sends it as tool call chunks with an index and no
+  `id`, marked only by a `server_tool_use` content block at that index. Each
+  chunk was reported as `UNMATCHED_TOOL_EVENT`. When one reader read several
+  model calls, the input went to the call an earlier model call left at the
+  same index: the read failed with `TRAILING_DATA` against that call, or a
+  call with no arguments completed with the server tool's input. Complete and
+  cut-off server input are both skipped now. With `outputVersion: "v1"` the
+  chunks are still reported as unmatched.
 - Add a tested example for LangGraph server runs. `readRemoteToolInputs` in
   `examples/langgraph.mjs` reads `client.runs.stream(threadId, assistantId,
   { streamMode: "messages-tuple" })` from `@langchain/langgraph-sdk` with one
@@ -103,7 +127,9 @@
   `NO_TOOL_EVENTS` diagnostic. `tool-call-delta` slices append; `block-delta`
   snapshots append what they add and fail when they rewrite earlier text. A
   call completes at its `content-block-finish`. `invalid_tool_call`, an `error`
-  event, and a call left open at `message-finish` or EOF fail the read. The
+  event, and a call left open at `message-finish` or EOF fail the read. Server
+  tool call blocks are skipped, including one that finishes as
+  `invalid_tool_call` because its input was cut off at `max_tokens`. The
   LangGraph example adds `readRunToolInputs`, which reads every model call of a
   v3 run at the same time. Integration errors from these events now report
   their `eventType`.
