@@ -1,4 +1,4 @@
-use crate::{JsonStreamParser, StreamError, StreamState, is_json_whitespace};
+use crate::{JsonStreamParser, StreamError, StreamState, is_json_whitespace, reserve};
 
 const PATCH_SET_OBJECT: u8 = 0;
 const PATCH_SET_ARRAY: u8 = 1;
@@ -112,18 +112,19 @@ impl StringToken {
                 }
                 0x00..=0x1f => Err(StreamError::InvalidJson { offset }),
                 _ => {
+                    reserve(&mut self.raw_utf8, 1, offset)?;
                     self.raw_utf8.push(byte);
                     Ok(StringStep::Continue)
                 }
             },
             EscapeState::Escape => {
                 match byte {
-                    b'"' | b'\\' | b'/' => self.push_unit(byte.into()),
-                    b'b' => self.push_unit(0x0008),
-                    b'f' => self.push_unit(0x000c),
-                    b'n' => self.push_unit(0x000a),
-                    b'r' => self.push_unit(0x000d),
-                    b't' => self.push_unit(0x0009),
+                    b'"' | b'\\' | b'/' => self.push_unit(byte.into(), offset)?,
+                    b'b' => self.push_unit(0x0008, offset)?,
+                    b'f' => self.push_unit(0x000c, offset)?,
+                    b'n' => self.push_unit(0x000a, offset)?,
+                    b'r' => self.push_unit(0x000d, offset)?,
+                    b't' => self.push_unit(0x0009, offset)?,
                     b'u' => {
                         self.escape = EscapeState::Unicode {
                             value: 0,
@@ -146,7 +147,7 @@ impl StringToken {
                 value = (value << 4) | u16::from(hex);
                 digits += 1;
                 if digits == 4 {
-                    self.push_unit(value);
+                    self.push_unit(value, offset)?;
                     self.escape = EscapeState::None;
                 } else {
                     self.escape = EscapeState::Unicode { value, digits };
@@ -169,10 +170,12 @@ impl StringToken {
             StringRole::Key => &mut self.units,
             StringRole::Value => &mut self.delta,
         };
+        // Each UTF-8 byte becomes at most one UTF-16 unit.
+        reserve(units, self.raw_utf8.len(), offset)?;
         match std::str::from_utf8(&self.raw_utf8) {
             Ok(text) => {
                 extend_utf16(units, text);
-                self.raw_utf8.clear();
+                release(&mut self.raw_utf8, RETAINED_SCRATCH_BYTES);
                 Ok(())
             }
             Err(error) => {
@@ -183,6 +186,14 @@ impl StringToken {
                         std::str::from_utf8(&self.raw_utf8[..valid]).expect("valid UTF-8 prefix"),
                     );
                     self.raw_utf8.drain(..valid);
+                    if self.raw_utf8.capacity() > RETAINED_SCRATCH_BYTES {
+                        // The bytes of a split character move to a new buffer
+                        // so the large one is freed whole, as in `release`.
+                        let mut rest = Vec::new();
+                        reserve(&mut rest, self.raw_utf8.len(), offset)?;
+                        rest.extend_from_slice(&self.raw_utf8);
+                        self.raw_utf8 = rest;
+                    }
                 }
                 if terminated || error.error_len().is_some() {
                     Err(StreamError::InvalidJson {
@@ -195,18 +206,34 @@ impl StringToken {
         }
     }
 
-    fn push_unit(&mut self, unit: u16) {
-        self.push_units(&[unit]);
-    }
-
-    fn push_units(&mut self, units: &[u16]) {
-        match self.role {
-            StringRole::Key => self.units.extend_from_slice(units),
-            StringRole::Value => self.delta.extend_from_slice(units),
-        }
+    fn push_unit(&mut self, unit: u16, offset: usize) -> Result<(), StreamError> {
+        let units = match self.role {
+            StringRole::Key => &mut self.units,
+            StringRole::Value => &mut self.delta,
+        };
+        reserve(units, 1, offset)?;
+        units.push(unit);
+        Ok(())
     }
 }
 
+/// Capacity, in bytes, that a scratch buffer keeps once its contents have been
+/// handed on. Without a cap, one long string would keep its UTF-8 copy and its
+/// UTF-16 text allocated until its parser is freed.
+const RETAINED_SCRATCH_BYTES: usize = 64 * 1024;
+
+/// Empties a buffer whose contents were handed on. One larger than `retained`
+/// bytes is freed whole: shrinking it would keep its first bytes in place and
+/// split the freed block, so the next long string, in any parser, could not
+/// reuse it and Wasm memory would grow again.
+fn release<T>(buffer: &mut Vec<T>, retained: usize) {
+    buffer.clear();
+    if buffer.capacity() * std::mem::size_of::<T>() > retained {
+        *buffer = Vec::new();
+    }
+}
+
+/// Appends `text` as UTF-16 into capacity the caller reserved.
 fn extend_utf16(units: &mut Vec<u16>, text: &str) {
     if text.is_ascii() {
         units.extend(text.bytes().map(u16::from));
@@ -294,7 +321,7 @@ struct NumberToken {
 }
 
 impl NumberToken {
-    fn new(byte: u8) -> Self {
+    fn new(byte: u8, offset: usize) -> Result<Self, StreamError> {
         let mut number = Self {
             raw: Vec::new(),
             state: NumberState::Start,
@@ -308,11 +335,12 @@ impl NumberToken {
             exponent: 0,
             exponent_negative: false,
         };
-        number.push(byte);
-        number
+        number.push(byte, offset)?;
+        Ok(number)
     }
 
-    fn push(&mut self, byte: u8) {
+    fn push(&mut self, byte: u8, offset: usize) -> Result<(), StreamError> {
+        reserve(&mut self.raw, 1, offset)?;
         let index = self.raw.len();
         self.raw.push(byte);
         self.state = match (self.state, byte) {
@@ -359,6 +387,7 @@ impl NumberToken {
         ) {
             self.valid_length = self.raw.len();
         }
+        Ok(())
     }
 
     fn push_significant_digit(&mut self, index: usize, byte: u8) {
@@ -375,6 +404,12 @@ impl NumberToken {
 
     fn is_valid(&self) -> bool {
         self.valid_length == self.raw.len()
+    }
+
+    /// Bytes `write_partial_value` writes at most: the longest valid prefix,
+    /// or a sign, `0.`, the kept digits, a rounding digit, and an exponent.
+    fn partial_value_bound(&self) -> usize {
+        self.valid_length.min(NUMBER_PATCH_DIGITS + 32)
     }
 
     /// Writes text that `Number()` parses to the same value as the longest
@@ -468,7 +503,12 @@ impl PartialValueParser {
         start: usize,
         patch_limit: usize,
     ) -> Result<Option<usize>, StreamError> {
-        self.reset_output();
+        // The batches of one chunk reuse the buffer the reader has just read.
+        if start == 0 {
+            self.release_patches();
+        } else {
+            self.output.clear();
+        }
         let result = self.push_chunk(chunk, start, patch_limit);
         if result.is_err() {
             // The reader discards output from a failed call.
@@ -477,11 +517,18 @@ impl PartialValueParser {
         result
     }
 
-    // Wasm memory never shrinks, so capacity left behind by one large call is
-    // returned to the allocator for other parsers rather than kept until finish.
-    fn reset_output(&mut self) {
-        self.output.clear();
-        self.output.shrink_to(RETAINED_PATCH_BYTES);
+    /// Discards the patches of the last call once they have been read. Wasm
+    /// memory never shrinks, so a patch buffer larger than
+    /// `RETAINED_PATCH_BYTES` is returned to the allocator for other parsers.
+    /// Without this, a long string's UTF-16 patch stays allocated until the
+    /// next call, which an unfinished stream may never make.
+    pub fn release_patches(&mut self) {
+        release(&mut self.output, RETAINED_PATCH_BYTES);
+    }
+
+    /// Whether `release_patches` would free memory.
+    pub fn has_spare_patch_capacity(&self) -> bool {
+        self.output.capacity() > RETAINED_PATCH_BYTES
     }
 
     fn push_chunk(
@@ -500,6 +547,7 @@ impl PartialValueParser {
                     .iter()
                     .position(|&byte| byte == b'"' || byte == b'\\' || byte < 0x20)
                     .unwrap_or(remaining.len());
+                reserve(&mut string.raw_utf8, length, self.bytes_seen)?;
                 string.raw_utf8.extend_from_slice(&remaining[..length]);
                 index += length;
                 self.bytes_seen += length;
@@ -521,7 +569,7 @@ impl PartialValueParser {
     }
 
     pub fn finish(&mut self) -> Result<(), StreamError> {
-        self.reset_output();
+        self.release_patches();
         let result = self.finish_value();
         if result.is_err() {
             self.shared_path = 0;
@@ -539,8 +587,8 @@ impl PartialValueParser {
                         offset: self.bytes_seen,
                     });
                 }
-                self.emit_number_if_changed(&number);
-                self.emit_complete();
+                self.emit_number_if_changed(&number)?;
+                self.emit_complete()?;
                 self.complete_value()?;
             }
             Token::Literal(literal) => {
@@ -575,8 +623,7 @@ impl PartialValueParser {
         if let Token::Number(number) = &mut self.token
             && is_number_byte(byte)
         {
-            number.push(byte);
-            return Ok(());
+            return number.push(byte, offset);
         }
         let token = std::mem::replace(&mut self.token, Token::None);
         match token {
@@ -607,8 +654,8 @@ impl PartialValueParser {
                     self.token = Token::Number(number);
                     return Err(StreamError::InvalidJson { offset });
                 }
-                self.emit_number_if_changed(&number);
-                self.emit_complete();
+                self.emit_number_if_changed(&number)?;
+                self.emit_complete()?;
                 self.complete_value()?;
                 self.consume_structural(byte, offset)
             }
@@ -688,43 +735,46 @@ impl PartialValueParser {
         self.check_value_slot()?;
         match byte {
             b'{' => {
-                self.emit_path_patch(PATCH_SET_OBJECT);
+                self.emit_path_patch(PATCH_SET_OBJECT)?;
                 self.push_frame(Frame::Object {
                     state: ObjectState::FirstKeyOrEnd,
                     key: None,
-                });
+                })?;
             }
             b'[' => {
-                self.emit_path_patch(PATCH_SET_ARRAY);
+                self.emit_path_patch(PATCH_SET_ARRAY)?;
                 self.push_frame(Frame::Array {
                     state: ArrayState::FirstValueOrEnd,
                     next_index: 0,
-                });
+                })?;
             }
             b'"' => {
-                self.emit_path_patch(PATCH_SET_STRING);
+                self.emit_path_patch(PATCH_SET_STRING)?;
                 self.token = Token::String(StringToken::new(StringRole::Value));
             }
-            b't' => self.start_literal(LiteralKind::True),
-            b'f' => self.start_literal(LiteralKind::False),
-            b'n' => self.start_literal(LiteralKind::Null),
+            b't' => self.start_literal(LiteralKind::True)?,
+            b'f' => self.start_literal(LiteralKind::False)?,
+            b'n' => self.start_literal(LiteralKind::Null)?,
             b'-' | b'0'..=b'9' => {
-                self.token = Token::Number(NumberToken::new(byte));
+                self.token = Token::Number(NumberToken::new(byte, offset)?);
             }
             _ => return Err(StreamError::InvalidJson { offset }),
         }
         Ok(())
     }
 
-    fn start_literal(&mut self, kind: LiteralKind) {
-        self.emit_path_patch(kind.patch());
-        self.emit_complete();
+    fn start_literal(&mut self, kind: LiteralKind) -> Result<(), StreamError> {
+        self.emit_path_patch(kind.patch())?;
+        self.emit_complete()?;
         self.token = Token::Literal(LiteralToken { kind, matched: 1 });
+        Ok(())
     }
 
-    fn push_frame(&mut self, frame: Frame) {
+    fn push_frame(&mut self, frame: Frame) -> Result<(), StreamError> {
+        reserve(&mut self.stack, 1, self.bytes_seen)?;
         self.unshare_path_from(self.stack.len());
         self.stack.push(frame);
+        Ok(())
     }
 
     fn pop_frame(&mut self) -> Option<Frame> {
@@ -746,16 +796,20 @@ impl PartialValueParser {
                 let Some(Frame::Object { state, key, .. }) = self.stack.last_mut() else {
                     unreachable!();
                 };
+                // The key stays allocated while its object is open, so a long
+                // one drops the spare capacity it grew while streaming.
+                if string.units.capacity() > RETAINED_SCRATCH_BYTES / 2 {
+                    string.units.shrink_to_fit();
+                }
                 *key = Some(string.units);
                 *state = ObjectState::Colon;
                 Ok(())
             }
             StringRole::Value => {
                 if !string.delta.is_empty() {
-                    self.emit_string_append(&string.delta);
-                    string.delta.clear();
+                    self.emit_string_append(&string.delta)?;
                 }
-                self.emit_complete();
+                self.emit_complete()?;
                 self.complete_value()
             }
         }
@@ -804,7 +858,7 @@ impl PartialValueParser {
         let Some(Frame::Object { .. }) = self.pop_frame() else {
             unreachable!();
         };
-        self.emit_complete();
+        self.emit_complete()?;
         self.complete_value()
     }
 
@@ -818,7 +872,7 @@ impl PartialValueParser {
         let Some(Frame::Array { .. }) = self.pop_frame() else {
             unreachable!();
         };
-        self.emit_complete();
+        self.emit_complete()?;
         self.complete_value()
     }
 
@@ -878,20 +932,22 @@ impl PartialValueParser {
         let offset = self.bytes_seen.saturating_sub(chunk_length);
         match std::mem::replace(&mut self.token, Token::None) {
             Token::String(mut string) => {
-                let flushed = string.flush_chunk(offset);
+                let mut flushed = string.flush_chunk(offset);
                 if flushed.is_ok() && string.role == StringRole::Value && !string.delta.is_empty() {
-                    self.emit_string_append(&string.delta);
-                    string.delta.clear();
+                    flushed = self.emit_string_append(&string.delta);
+                    release(&mut string.delta, RETAINED_SCRATCH_BYTES);
                 }
                 self.token = Token::String(string);
                 flushed?;
             }
             Token::Number(mut number) => {
                 if number.raw == b"-" {
-                    self.emit_path_patch(PATCH_INVALIDATE);
+                    self.emit_path_patch(PATCH_INVALIDATE)?;
                 }
                 if number.valid_length != 0 && number.valid_length != number.emitted_length {
-                    self.emit_path_patch(PATCH_SET_NUMBER);
+                    self.emit_path_patch(PATCH_SET_NUMBER)?;
+                    let bound = 4 + number.partial_value_bound();
+                    reserve(&mut self.output, bound, self.bytes_seen)?;
                     let length_offset = self.output.len();
                     write_u32(&mut self.output, 0);
                     number.write_partial_value(&mut self.output);
@@ -908,24 +964,31 @@ impl PartialValueParser {
         Ok(())
     }
 
-    fn emit_number_if_changed(&mut self, number: &NumberToken) {
+    fn emit_number_if_changed(&mut self, number: &NumberToken) -> Result<(), StreamError> {
         if number.raw.len() != number.emitted_length {
-            self.emit_number(&number.raw);
+            self.emit_number(&number.raw)?;
         }
+        Ok(())
     }
 
     /// Writes an operation and the current value path. The path starts with
     /// the number of segments shared with the previous encoded path, then its
     /// length, then only the segments after the shared prefix. A key's text is
     /// therefore written once per key, not once per patch below it.
-    fn emit_path_patch(&mut self, operation: u8) {
-        self.output.push(operation);
+    fn emit_path_patch(&mut self, operation: u8) -> Result<(), StreamError> {
         let clamp = |value: usize| u16::try_from(value).unwrap_or(u16::MAX);
         let length = clamp(self.stack.len());
         let shared = clamp(self.shared_path).min(length);
+        let segments = &self.stack[usize::from(shared)..usize::from(length)];
+        let size = segments.iter().fold(5, |size, frame| match frame {
+            Frame::Object { key, .. } => size + 5 + key.as_deref().map_or(0, <[u16]>::len) * 2,
+            Frame::Array { .. } => size + 5,
+        });
+        reserve(&mut self.output, size, self.bytes_seen)?;
+        self.output.push(operation);
         self.output.extend_from_slice(&shared.to_le_bytes());
         self.output.extend_from_slice(&length.to_le_bytes());
-        for frame in &self.stack[usize::from(shared)..usize::from(length)] {
+        for frame in segments {
             match frame {
                 Frame::Object { key, .. } => {
                     let units = key.as_deref().unwrap_or_default();
@@ -942,28 +1005,35 @@ impl PartialValueParser {
             }
         }
         self.shared_path = usize::from(length);
+        Ok(())
     }
 
-    fn emit_string_append(&mut self, units: &[u16]) {
-        self.emit_path_patch(PATCH_APPEND_STRING);
+    fn emit_string_append(&mut self, units: &[u16]) -> Result<(), StreamError> {
+        self.emit_path_patch(PATCH_APPEND_STRING)?;
         // Reserving exactly, plus room for the completion patch that often
         // follows, keeps a long string from doubling the buffer past its size.
         self.output
-            .reserve_exact(4 + units.len() * 2 + COMPLETE_PATCH_BYTES);
+            .try_reserve_exact(4 + units.len() * 2 + COMPLETE_PATCH_BYTES)
+            .map_err(|_| StreamError::OutOfMemory {
+                offset: self.bytes_seen,
+            })?;
         write_u32(&mut self.output, units.len());
         for &unit in units {
             self.output.extend_from_slice(&unit.to_le_bytes());
         }
+        Ok(())
     }
 
-    fn emit_number(&mut self, number: &[u8]) {
-        self.emit_path_patch(PATCH_SET_NUMBER);
+    fn emit_number(&mut self, number: &[u8]) -> Result<(), StreamError> {
+        self.emit_path_patch(PATCH_SET_NUMBER)?;
+        reserve(&mut self.output, 4 + number.len(), self.bytes_seen)?;
         write_u32(&mut self.output, number.len());
         self.output.extend_from_slice(number);
+        Ok(())
     }
 
-    fn emit_complete(&mut self) {
-        self.emit_path_patch(PATCH_COMPLETE);
+    fn emit_complete(&mut self) -> Result<(), StreamError> {
+        self.emit_path_patch(PATCH_COMPLETE)
     }
 }
 
@@ -1024,6 +1094,15 @@ impl StructuredJsonParser {
 
     pub fn patch_bytes(&self) -> &[u8] {
         self.values.patch_bytes()
+    }
+
+    /// See [`PartialValueParser::release_patches`].
+    pub fn release_patches(&mut self) {
+        self.values.release_patches();
+    }
+
+    pub fn has_spare_patch_capacity(&self) -> bool {
+        self.values.has_spare_patch_capacity()
     }
 }
 
@@ -1127,10 +1206,10 @@ mod tests {
     }
 
     fn assert_number_prefixes(input: &[u8]) {
-        let mut number = NumberToken::new(input[0]);
+        let mut number = NumberToken::new(input[0], 0).unwrap();
         for length in 1..=input.len() {
             if length > 1 {
-                number.push(input[length - 1]);
+                number.push(input[length - 1], length - 1).unwrap();
             }
             let raw = &input[..length];
             let prefix = longest_valid_number_prefix(raw);
@@ -1396,5 +1475,200 @@ mod tests {
             parser.patch_bytes(),
             &[PATCH_SET_TRUE, 0, 0, 0, 0, PATCH_COMPLETE, 0, 0, 0, 0]
         );
+    }
+
+    fn open_string(parser: &StructuredJsonParser) -> &StringToken {
+        let Token::String(string) = &parser.values.token else {
+            panic!("expected an open string, found {:?}", parser.values.token);
+        };
+        string
+    }
+
+    #[test]
+    fn a_long_string_keeps_no_buffers_once_its_patch_is_read() {
+        // Each chunk of string text is copied as UTF-8, decoded to UTF-16, and
+        // written as one UTF-16 patch, about 5 bytes held per input byte. An
+        // unfinished stream may never push again, so none of it may stay.
+        let text = vec![b'x'; 1 << 20];
+        for prefix in [b"{\"value\":\"".as_slice(), b"[\"\\n"] {
+            let mut parser = StructuredJsonParser::new();
+            parser.push(prefix).unwrap();
+            parser.push(&text).unwrap();
+            assert!(parser.patch_bytes().len() > 2 << 20);
+            let string = open_string(&parser);
+            assert!(string.raw_utf8.capacity() <= RETAINED_SCRATCH_BYTES);
+            assert!(string.delta.capacity() * 2 <= RETAINED_SCRATCH_BYTES);
+            assert!(parser.has_spare_patch_capacity());
+            parser.release_patches();
+            assert!(parser.patch_bytes().is_empty());
+            assert!(!parser.has_spare_patch_capacity());
+            assert!(parser.values.output.capacity() <= RETAINED_PATCH_BYTES);
+
+            parser.push(b"y\"").unwrap();
+            assert!(!parser.has_spare_patch_capacity());
+        }
+
+        // A chunk that ends inside a character keeps its first bytes for the
+        // next chunk, but not the buffer they were copied into.
+        let mut parser = StructuredJsonParser::new();
+        parser.push(b"\"").unwrap();
+        parser.push(&[text.as_slice(), b"\xc3"].concat()).unwrap();
+        let string = open_string(&parser);
+        assert_eq!(string.raw_utf8, b"\xc3");
+        assert!(string.raw_utf8.capacity() <= RETAINED_SCRATCH_BYTES);
+        parser.push(b"\xa9\"").unwrap();
+        assert!(parser.finish().unwrap().complete);
+    }
+
+    #[test]
+    fn a_long_key_keeps_only_its_text() {
+        let mut parser = StructuredJsonParser::new();
+        parser.push(b"{\"").unwrap();
+        let key = vec![b'k'; 400_000];
+        for _ in 0..3 {
+            parser.push(&key).unwrap();
+            // The open key's UTF-16 text is needed for every path below it.
+            let string = open_string(&parser);
+            assert!(string.raw_utf8.capacity() <= RETAINED_SCRATCH_BYTES);
+        }
+        parser.push(b"\":").unwrap();
+        let Some(Frame::Object { key: Some(key), .. }) = parser.values.stack.last() else {
+            panic!("expected an object with a key");
+        };
+        assert_eq!(key.len(), 1_200_000);
+        assert_eq!(key.capacity(), key.len());
+    }
+
+    /// Fails allocations on the current thread once a byte budget is spent, as
+    /// Wasm memory runs out when every parser in an instance shares it. An
+    /// allocation that cannot fail aborts the test process, as it traps Wasm.
+    mod budget {
+        use std::alloc::{GlobalAlloc, Layout, System};
+        use std::cell::Cell;
+
+        pub struct BudgetAllocator;
+
+        thread_local! {
+            /// Bytes the current thread may still allocate, or `None` for no limit.
+            static REMAINING: Cell<Option<usize>> = const { Cell::new(None) };
+        }
+
+        fn take(size: usize) -> bool {
+            REMAINING
+                .try_with(|remaining| match remaining.get() {
+                    Some(left) if size > left => false,
+                    Some(left) => {
+                        remaining.set(Some(left - size));
+                        true
+                    }
+                    None => true,
+                })
+                .unwrap_or(true)
+        }
+
+        fn give(size: usize) {
+            let _ = REMAINING.try_with(|remaining| {
+                if let Some(left) = remaining.get() {
+                    remaining.set(Some(left.saturating_add(size)));
+                }
+            });
+        }
+
+        // SAFETY: every method either refuses with a null pointer, which
+        // `GlobalAlloc` allows, or forwards the caller's arguments to `System`.
+        unsafe impl GlobalAlloc for BudgetAllocator {
+            unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+                if !take(layout.size()) {
+                    return std::ptr::null_mut();
+                }
+                // SAFETY: the caller upholds `GlobalAlloc::alloc`'s contract for `layout`.
+                unsafe { System.alloc(layout) }
+            }
+
+            unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+                give(layout.size());
+                // SAFETY: every allocation was made by `System`, and the caller
+                // passes the layout it was made with.
+                unsafe { System.dealloc(pointer, layout) }
+            }
+
+            unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+                let growth = size.saturating_sub(layout.size());
+                if !take(growth) {
+                    return std::ptr::null_mut();
+                }
+                // SAFETY: every allocation was made by `System`, and the caller
+                // upholds `GlobalAlloc::realloc`'s contract for these arguments.
+                let moved = unsafe { System.realloc(pointer, layout, size) };
+                if moved.is_null() {
+                    give(growth);
+                } else {
+                    give(layout.size().saturating_sub(size));
+                }
+                moved
+            }
+        }
+
+        struct Unlimit;
+
+        impl Drop for Unlimit {
+            fn drop(&mut self) {
+                let _ = REMAINING.try_with(|remaining| remaining.set(None));
+            }
+        }
+
+        /// Runs `call` with `bytes` of allocations allowed on this thread.
+        pub fn with_budget<R>(bytes: usize, call: impl FnOnce() -> R) -> R {
+            REMAINING.with(|remaining| remaining.set(Some(bytes)));
+            let _unlimit = Unlimit;
+            call()
+        }
+    }
+
+    #[global_allocator]
+    static ALLOCATOR: budget::BudgetAllocator = budget::BudgetAllocator;
+
+    #[test]
+    fn running_out_of_memory_fails_the_parser_instead_of_aborting() {
+        // Each document grows a different buffer with its length: string text
+        // and escapes, an open key, a number, nesting, and many small patches.
+        let long = "x".repeat(1024);
+        let items = (0..200).map(|i| i.to_string()).collect::<Vec<_>>();
+        let documents = [
+            format!(r#"{{"text":"{long}","n":1}}"#),
+            format!(r#"{{"{long}":[true,null,false,"{long}"]}}"#),
+            format!(r#"["{}\u00e9\ud83d\ude80é🚀"]"#, "\\n".repeat(256)),
+            format!("[1{}.5e3,-0]", "2".repeat(1024)),
+            format!("{}0{}", "[{\"a\":".repeat(64), "}]".repeat(64)),
+            format!("[{}]", items.join(",")),
+        ];
+        for document in &documents {
+            let bytes = document.as_bytes();
+            for chunk_size in [bytes.len(), 61, 7] {
+                let mut budget = 0;
+                loop {
+                    let mut parser = StructuredJsonParser::new();
+                    let result = budget::with_budget(budget, || {
+                        for chunk in bytes.chunks(chunk_size) {
+                            parser.push(chunk)?;
+                            parser.release_patches();
+                        }
+                        parser.finish()
+                    });
+                    match result {
+                        Ok(state) => {
+                            assert!(state.complete);
+                            break;
+                        }
+                        Err(StreamError::OutOfMemory { offset }) => {
+                            assert!(offset <= bytes.len(), "offset {offset} in {document}");
+                        }
+                        Err(error) => panic!("{error:?} with {budget} bytes for {document}"),
+                    }
+                    budget += 32;
+                }
+                assert!(budget > 0, "{document} parsed without allocating");
+            }
+        }
     }
 }

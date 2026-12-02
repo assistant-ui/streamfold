@@ -34,7 +34,10 @@ test("retained Anthropic sessions release initial input on failure and managed d
         try {
           if (mode === "provider") stream.push({ type: "error", error: { message: "provider failed" } });
           if (mode === "parser") stream.push({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "!" } });
-          if (mode === "limit") stream.push({ type: "content_block_stop", index: 0 });
+          if (mode === "limit") {
+            stream.push({ type: "content_block_stop", index: 0 });
+            stream.push({ type: "message_delta", delta: { stop_reason: "tool_use" } });
+          }
           if (mode === "finish") {
             stream.push({ type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: "{" } });
             stream.finish();

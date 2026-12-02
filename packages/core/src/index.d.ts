@@ -97,9 +97,13 @@ export type StructuredStreamErrorCode =
   | "STREAM_DISPOSED"
   | "INVALID_CHUNK"
   | "INVALID_OPTIONS"
+  | "LIVE_SNAPSHOT_MODIFIED"
+  | "UNSAFE_KEY"
   | "INTEGRATION_ERROR"
+  | "WASM_OUT_OF_MEMORY"
   | "WASM_TRAP"
-  | "WASM_COMPILE_BLOCKED";
+  | "WASM_COMPILE_BLOCKED"
+  | "WASM_UNAVAILABLE";
 
 /** Metadata on the original SyntaxError, RangeError, TypeError, or Error. */
 export interface StructuredStreamError extends Error {
@@ -118,7 +122,11 @@ export function isStructuredStreamError(
 ): error is StructuredStreamError;
 
 export interface StructuredStreamDiagnostic {
-  readonly code: "NO_TOOL_EVENTS" | "UNMATCHED_TOOL_EVENT" | "STREAM_ERROR";
+  readonly code:
+    | "NO_TOOL_EVENTS"
+    | "UNMATCHED_TOOL_EVENT"
+    | "SKIPPED_TOOL_CALL"
+    | "STREAM_ERROR";
   readonly message: string;
   readonly adapter: string;
   readonly eventType?: string;
