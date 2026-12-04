@@ -53,7 +53,7 @@
     "cohere-ai": "8.3.1",
     "effect": "4.1.7",
     "fast-check": "4.10.2",
-    "openai": "7.47.0",
+    "openai": "7.66.0",
     "playwright": "^1.65.1",
     "streamfold": "workspace:*",
     "typescript": "^7.0.2",
