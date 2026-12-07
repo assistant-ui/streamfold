@@ -591,7 +591,9 @@ For Vertex AI, create `new AnthropicVertex({ region, projectId })` from
 ### Anthropic fine-grained tool streaming
 
 With `eager_input_streaming: true`, invalid or cut-off tool input fails the
-read with `INVALID_JSON` or `INCOMPLETE_JSON`, and `error.id` names the call.
+read with a `SyntaxError` whose `error.id` names the call. Its `code` says what
+was wrong: `INCOMPLETE_JSON` for input cut off, `INVALID_JSON`,
+`TRAILING_DATA`, `MISMATCHED_CLOSING`, `UNEXPECTED_TOKEN`, or `EMPTY_INPUT`.
 The error doesn't carry the raw text Anthropic suggests sending back, so keep
 it as the events pass:
 
@@ -616,7 +618,8 @@ try {
     console.log(update.id, update.partialValue);
   }
 } catch (error) {
-  if (error.code !== "INVALID_JSON" && error.code !== "INCOMPLETE_JSON") throw error;
+  // Any other error, such as a network failure, isn't about one call's input.
+  if (!(error instanceof SyntaxError) || error.id === undefined) throw error;
   // Send this back in the next user message.
   const toolResult = {
     type: "tool_result",

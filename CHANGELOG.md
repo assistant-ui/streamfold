@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Fix the Anthropic fine-grained tool streaming recovery example. It caught
+  only `INVALID_JSON` and `INCOMPLETE_JSON`, so input such as `{"a":1}}`
+  (`TRAILING_DATA`), `{"a":1]` (`MISMATCHED_CLOSING`), a leading `}`
+  (`UNEXPECTED_TOKEN`) or whitespace (`EMPTY_INPUT`) was rethrown and the raw
+  text was never sent back. Every one of these is a `SyntaxError` with the
+  call's `id`, and the example now checks for that. No library code changed.
+
 ## 0.1.22
 
 - Add a tested example for AI SDK `useChat` transports.

@@ -362,9 +362,11 @@ without validating it, so a block can close with cut-off or invalid JSON
 Through `@anthropic-ai/sdk` 1.14.0's decoder:
 
 - Input cut off at `max_tokens` fails the read with `INCOMPLETE_JSON` at
-  the `message_delta` after its `content_block_stop`, and invalid input fails
-  with `INVALID_JSON` at the `content_block_delta` that broke it. `error.id` is
-  the call's id.
+  the `message_delta` after its `content_block_stop`. Invalid input fails at
+  the `content_block_delta` that broke it, with `INVALID_JSON`,
+  `TRAILING_DATA`, `MISMATCHED_CLOSING`, or `UNEXPECTED_TOKEN` depending on
+  what was wrong; whitespace-only input fails with `EMPTY_INPUT`. Each is a
+  `SyntaxError`, and `error.id` is the call's id.
 - The error doesn't carry the raw text, which Anthropic suggests sending back
   as `{"INVALID_JSON": "<raw text>"}` in an `is_error` tool result. Keep it
   yourself as the events pass; the example shows how.
