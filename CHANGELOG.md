@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Fix `pool.abort(id)` failing the whole read when it cancels one call of a
+  built-in adapter. MIGRATION.md documents it as the way to cancel a call, but
+  the call's next delta threw `UNKNOWN_STREAM` from the adapter, which then
+  aborted every other call. Adapters that start a call on its first delta,
+  such as OpenAI Responses and Mistral, restarted it mid-document instead, and
+  a completion that carries the final input completed it anyway. The adapter
+  now drops a cancelled call's remaining deltas and its completion, and the
+  other calls finish. A new start event with the same ID still begins a new
+  call, so retries that reuse an ID keep working.
 - Fix `pushAll()` returning `undefined` when an `onDiagnostic` callback pushes
   into the same built-in integration stream. The nested call replaced the
   stream's shared update batch and cleared it on return, so the outer event's
