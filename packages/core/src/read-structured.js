@@ -88,15 +88,19 @@ export async function* readStructured(events, options) {
     }
     signal?.throwIfAborted();
     if (pool === undefined) {
-      for (const completed of stream.finish()) {
+      const completed = stream.finish();
+      // A diagnostic emitted by finish(), such as NO_TOOL_EVENTS, can abort.
+      signal?.throwIfAborted();
+      for (const result of completed) {
         signal?.throwIfAborted();
-        yield completed;
+        yield result;
       }
     } else {
       // SDK finish() appends pending calls to its legacy completion history.
       const pending = pool.size;
       const completed = stream.finish();
       clearCompletionHistory(stream);
+      signal?.throwIfAborted();
       if (pending > 0) {
         for (const result of completed.slice(-pending)) {
           signal?.throwIfAborted();
