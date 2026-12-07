@@ -1005,6 +1005,13 @@ clears adapter call indexes and completion-deduplication records on every exit,
 including early return, cancellation, errors, and normal EOF. Standalone
 adapters retain their documented `finish()` completion history.
 
+To cancel one call, call `pool.abort(id)` on the pool you gave the adapter.
+The adapter drops that call's remaining deltas and its completion event, so
+nothing more is emitted for it, and the other calls keep streaming. A later
+start event with the same ID begins a new call. Calling `pool.finish(id)`
+yourself ends a call the same way. Through 0.1.22, the cancelled call's next
+delta failed the read with `UNKNOWN_STREAM` and aborted every other call.
+
 The OpenAI Responses adapter uses the final `arguments` from
 `response.function_call_arguments.done` or `response.mcp_call_arguments.done`,
 including when earlier deltas are missing or incomplete. Repeated completions
