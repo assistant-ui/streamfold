@@ -196,7 +196,8 @@ import { defineAdapter, readStructured } from "streamfold";
 
 type MyEvent =
   | { type: "tool-start" | "tool-end" | "tool-abort"; id: string }
-  | { type: "tool-delta"; id: string; delta: string };
+  | { type: "tool-delta"; id: string; delta: string }
+  | { type: "text-delta"; delta: string };
 
 const adapter = defineAdapter((event: MyEvent) => {
   switch (event.type) {
@@ -204,6 +205,8 @@ const adapter = defineAdapter((event: MyEvent) => {
     case "tool-delta": return [{ type: "delta", id: event.id, text: event.delta }];
     case "tool-end": return [{ type: "end", id: event.id }];
     case "tool-abort": return [{ type: "abort", id: event.id }];
+    // Text and any other event carry no tool input.
+    default: return [];
   }
 });
 

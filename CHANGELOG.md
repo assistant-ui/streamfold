@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Fix the custom adapter example in MIGRATION.md failing on the first event
+  that isn't a tool event. Its mapper had no `default` case, so a text or ping
+  event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
+  adapter mapper must return an array"). The example now returns `[]` for
+  other events, as the API.md example does.
+
 ## 0.1.22
 
 - Add a tested example for AI SDK `useChat` transports.
