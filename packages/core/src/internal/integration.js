@@ -138,14 +138,17 @@ export const createIntegration = (
     },
   };
 
+  const releaseActive = () => {
+    clearActive?.();
+    for (const id of pool.activeIds) pool.abort(id);
+  };
   const fail = (error) => {
     const original =
       error instanceof Error ? error : new Error("Integration failed");
     failure = isStructuredStreamError(original)
       ? annotateError(original, { adapter, eventType })
       : streamError(original, "INTEGRATION_ERROR", { adapter, eventType });
-    clearActive?.();
-    for (const id of pool.activeIds) pool.abort(id);
+    releaseActive();
     diagnose({
       code: "STREAM_ERROR",
       message: failure.message,
@@ -158,7 +161,13 @@ export const createIntegration = (
   const push = (event, collect) => {
     if (failure !== undefined) throw failure;
     receivedEvents = true;
-    batch = collect ? [] : undefined;
+    // An `onDiagnostic` callback can push into this stream while an event is
+    // still being read, so each call keeps its own batch and restores the
+    // outer call's state when it returns.
+    const outerBatch = batch;
+    const outerEventType = eventType;
+    const updates = collect ? [] : undefined;
+    batch = updates;
     try {
       // LangChain's ChatModelStreamEvent names its type `event`.
       const type = event?.type ?? event?.event_type ?? event?.event;
@@ -169,12 +178,17 @@ export const createIntegration = (
             ? "tool_call_chunks"
             : undefined;
       const update = accept(event, operations);
-      return collect ? batch : update;
+      if (failure !== undefined) throw failure;
+      return collect ? updates : update;
     } catch (error) {
-      throw fail(error);
+      if (failure === undefined) throw fail(error);
+      // A nested call failed the stream. Release calls this event started
+      // since, and report that first failure rather than a later symptom.
+      releaseActive();
+      throw failure;
     } finally {
-      batch = undefined;
-      eventType = undefined;
+      batch = outerBatch;
+      eventType = outerEventType;
     }
   };
 

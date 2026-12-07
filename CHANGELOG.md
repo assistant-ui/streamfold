@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- Fix `pushAll()` returning `undefined` when an `onDiagnostic` callback pushes
+  into the same built-in integration stream. The nested call replaced the
+  stream's shared update batch and cleared it on return, so the outer event's
+  updates were lost, and `readStructured` then threw an uncoded
+  `TypeError: updates is not iterable`. Each call now keeps its own batch and
+  restores the outer event type for later diagnostics. A nested call that fails
+  the stream now fails the outer call with the same error, instead of letting
+  it go on with a failed stream.
+
 ## 0.1.22
 
 - Add a tested example for AI SDK `useChat` transports.

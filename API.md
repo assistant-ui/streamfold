@@ -1416,6 +1416,12 @@ your logger. Callback exceptions and rejected callback promises are ignored so
 logging cannot break parsing. Callback promises are not awaited and cannot delay
 parsing or cleanup.
 
+A built-in integration's callback can push into the stream it reports on, for
+example to feed a replacement event. The nested call returns its own updates,
+and the outer `pushAll` still returns the updates for its event. If the nested
+call fails the stream, the outer call throws that same error, and later calls
+do too.
+
 Custom factories accept the same callback in their options:
 `weatherAdapter({ snapshots: "immutable", onDiagnostic })`. Custom diagnostics
 use `adapter: "custom"` and preserve mapper/protocol failures as well as pool
