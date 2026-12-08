@@ -723,7 +723,7 @@ The `openRouter` adapter from `streamfold/openrouter` (since 0.1.22) accepts the
 decoded stream from `await sdk.chat.send({ chatRequest: { ..., stream: true } })`.
 It reads `delta.toolCalls` and `finishReason` with the same choice and call
 index rules, including calls without an index, though `@openrouter/sdk`
-1.5.137 requires `index` and throws a `ZodError` on such chunks before
+1.5.151 requires `index` and throws a `ZodError` on such chunks before
 Streamfold sees them.
 A provider error preserves its message and details in `cause`.
 See the [OpenRouter example](examples/README.md#openrouter-chat).

@@ -352,7 +352,7 @@ Run `node --test examples/openai.test.mjs` without credentials for fragmented SS
 decoding, concurrent calls, remote MCP calls mixed with function calls,
 immutable previews, final arguments, errors, cancellation, and the executable
 against a local HTTP fixture. `pnpm typecheck` checks the example against
-`openai@7.47.0`. These checks do not make live model requests or establish a
+`openai@7.71.0`. These checks do not make live model requests or establish a
 performance improvement. The example uses the public
 `streamfold/openai` adapter; it does not replace the SDK's own parser.
 
@@ -400,7 +400,7 @@ example never executes tools. Validate completed arguments against your schema
 before execution. It ignores text, usage, and non-function tools; successful
 choice endings complete arguments, while truncation, provider errors, malformed
 JSON, or unfinished EOF fail the reader. Pass the same signal to the SDK and
-reader to cancel pending network reads. Tests cover OpenAI SDK 7.47.0, local
+reader to cancel pending network reads. Tests cover OpenAI SDK 7.71.0, local
 SSE decoding, interleaved tools, immutable previews, cancellation, and failures.
 They do not call a live provider or establish a performance improvement.
 
@@ -484,7 +484,7 @@ for await (const update of streamWeather(client, model, { signal })) {
 The tests use **synthetic protocol fixtures**, not captured provider responses:
 whole-argument tool chunks with a `tool_calls` ending for Ollama, and interleaved
 argument fragments with a `tool_calls` ending and usage metadata for Groq.
-Both run through OpenAI SDK 7.47.0's real SSE decoder and verify request routing,
+Both run through OpenAI SDK 7.71.0's real SSE decoder and verify request routing,
 immutable values, failed endings, provider errors, early return, and abort.
 The Ollama shape follows its [OpenAI conversion code](https://github.com/ollama/ollama/blob/508d8be9c8a43d6b9f98d6abca099f51320bff2b/openai/openai.go).
 No live Ollama or Groq model was tested. This establishes example wiring and
@@ -1135,7 +1135,7 @@ the signal's reason. Aborting after a run has finished changes nothing.
 
 Run `node --test examples/mastra.test.mjs` without credentials. The tests run
 real `@mastra/core` 1.86.0 agents converted by `@mastra/ai-sdk` 1.12.1, with
-a scripted `MockLanguageModelV4` from `ai` 7.0.166 as the model. They cover
+a scripted `MockLanguageModelV4` from `ai` 7.0.186 as the model. They cover
 native chunks, one call in fragments, two interleaved calls followed by a call
 in the next step, a failed run, a model fallback with a new and a reused call
 ID, a retry after a connection reset, a call cut off by `length`, aborting a
@@ -1207,7 +1207,7 @@ while `useChat` renders the same response needs a transport that tees each
 stream; this example doesn't include or test one.
 
 Run `node --test examples/vercel-ai-chat-transport.test.mjs` without
-credentials. The tests drive the real `DefaultChatTransport` from `ai` 7.0.166
+credentials. The tests drive the real `DefaultChatTransport` from `ai` 7.0.186
 with a mocked `fetch`. Each request runs a real
 `streamText(...).toUIMessageStreamResponse()`, or a `ToolLoopAgent` through
 `createAgentUIStreamResponse`, over a scripted `MockLanguageModelV4`. Cancelling
@@ -1221,7 +1221,7 @@ transport's types. No live model request was made.
 A separate run, not checked in, read the same transport with `ai` 5.0.295 and
 6.0.340: `streamText` with a tool and with a dynamic tool, an agent
 (`Experimental_Agent.respond()` on 5, `ToolLoopAgent` on 6), and
-`readUIMessageStream`. All matched 7.0.166.
+`readUIMessageStream`. All matched 7.0.166, the version pinned then.
 
 ## Effect AI
 

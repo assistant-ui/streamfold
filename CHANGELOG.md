@@ -37,6 +37,13 @@
   event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
   adapter mapper must return an array"). The example now returns `[]` for
   other events, as the API.md example does.
+- Name the SDK versions the integration tests run against: `openai` 7.71.0,
+  `ai` 7.0.186, `@openrouter/sdk` 1.5.151, and `assistant-stream` 0.3.59. The
+  docs still named the versions from before the development dependencies were
+  updated. The behavior they describe holds at the new versions:
+  `@openrouter/sdk` still throws a `ZodError` on a tool call without an
+  `index`, and `openai`'s `chat.completions.stream()` helper still rejects one.
+  No library code changed.
 
 ## 0.1.22
 
