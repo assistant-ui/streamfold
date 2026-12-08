@@ -39,7 +39,9 @@ export const langchain = (pool = createStructuredStreamPool(), options) => {
             idsByIndex.set(chunk.index, id);
             serverIndexes.delete(chunk.index);
           }
-          if (!calls.has(id)) {
+          // Chunks without an index repeat the id, so this mustn't start a
+          // call that closed in this response again.
+          if (!calls.has(id) && !calls.closed(id)) {
             update = calls.start(id);
             emptyArguments.add(id);
           }

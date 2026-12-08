@@ -462,6 +462,25 @@ for (const [name, integration, frame] of sharedChatAdapters) {
     ]);
   });
 
+  test(`${name} continues a reused index's new call when a chunk has no index or id`, async () => {
+    const { updates, error } = await read([
+      frame([call("call_paris", '{"city":"Paris"}', 0)]),
+      frame([call("call_addis", '{"city":', 0)]),
+      frame([more('"Addis Ababa"}')]),
+      frame([], "tool_calls"),
+    ]);
+    assert.equal(error, undefined);
+    assert.deepEqual(updates, [
+      ["start", "call_paris", undefined],
+      ["update", "call_paris", { city: "Paris" }],
+      ["complete", "call_paris", { city: "Paris" }],
+      ["start", "call_addis", undefined],
+      ["update", "call_addis", {}],
+      ["update", "call_addis", { city: "Addis Ababa" }],
+      ["complete", "call_addis", { city: "Addis Ababa" }],
+    ]);
+  });
+
   test(`${name} fails closed instead of mixing two calls' arguments`, async () => {
     const opened = (id, value) => [
       ["start", id, undefined],
@@ -590,6 +609,17 @@ test("Chat Completions preserves provider errors and legacy push returns the fin
     (error) => error === failure,
   );
   assert.equal(pool.size, 0);
+});
+
+test("Chat Completions reads a chunk with a null error as a normal chunk", () => {
+  const stream = openAIChatCompletions();
+  assert.deepEqual(
+    stream.pushAll({ error: null, ...chunk([start("a", '{"x":1}')]) }).map(({ type, id }) => [type, id]),
+    [["start", "a"], ["update", "a"]],
+  );
+  const [completion] = stream.pushAll({ error: null, ...chunk([], "tool_calls") });
+  assert.equal(completion.type, "complete");
+  assert.deepEqual(completion.value, { x: 1 });
 });
 
 test("managed Chat Completions closes sources and disposes on cancellation and early return", async () => {
