@@ -185,7 +185,7 @@ test("Anthropic fine-grained streaming: a body that stops mid-call fails at EOF,
 });
 
 // Chat Completions-compatible SDKs and servers. Every fixture runs through
-// `openai` 7.47.0's `chat.completions.create({ stream: true })` decoder, which
+// `openai` 7.71.0's `chat.completions.create({ stream: true })` decoder, which
 // JSON-parses each SSE `data` line and passes it on unchanged, so the adapter
 // sees exactly what the server wrote.
 const chunk = (choices, extra = {}) => ({
