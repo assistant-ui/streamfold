@@ -1,4 +1,5 @@
 import { pathOf } from "./patch-paths.js";
+import { appendString } from "./string-appends.js";
 
 // Targets are fresh copies. Assignment matches defineProperty for an own key or
 // a key absent from the whole prototype chain; `__proto__` and inherited keys
@@ -43,7 +44,7 @@ export const cloneJsonValue = (value, onContainer) => {
   return root;
 };
 
-export const applyImmutableChanges = (previous, changes) => {
+export const applyImmutableChanges = (previous, changes, appends) => {
   if (changes.length === 0) return previous;
   const owned = new Set();
   const copy = (value) => {
@@ -57,7 +58,8 @@ export const applyImmutableChanges = (previous, changes) => {
   for (const change of changes) {
     if (change.op === "complete" || change.op === "invalidate") continue;
     const replacement = (current) => {
-      if (change.op === "append") return current + change.value;
+      if (change.op === "append")
+        return appendString(appends, current, change.value);
       return change.value !== null && typeof change.value === "object"
         ? cloneJsonValue(change.value, (value) => owned.add(value))
         : change.value;

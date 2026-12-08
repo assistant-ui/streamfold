@@ -106,6 +106,16 @@
   LM Studio, Fireworks, and Gemini's OpenAI-compatible endpoint send. The type
   now accepts them. A choice still needs a numeric `index`, and Responses
   events are still rejected. Runtime behavior is unchanged.
+- Keep a long string compact while it streams in small deltas. JavaScript
+  engines store `a + b` as a node that points at both strings, so every append
+  kept a node and the delta: on Node 24, an open 1 MiB string streamed in
+  4-character deltas held 14.8 bytes of heap per character in a scanner and 24
+  in a pool, which also kept every delta for `finish()`. Streamfold now joins
+  every 1,024 appends to one string into a flat block, and a pool joins its
+  stored deltas the same way. The same string holds 1.2 bytes per character in
+  a scanner and 2.3 in a pool. Streaming 1 MiB through a pool takes 12–14% less
+  time, and at 8 MiB a pool's `finish()` takes 11 ms instead of 74. Values,
+  `partialValue` identity, and `changes` are unchanged in both snapshot modes.
 
 ## 0.1.22
 

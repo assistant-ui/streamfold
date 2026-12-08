@@ -9,6 +9,11 @@ import { applyImmutableChanges, cloneJsonValue } from "./internal/snapshots.js";
 import { pathOf } from "./internal/patch-paths.js";
 import { annotateError, streamError } from "./internal/errors.js";
 import { normalizeStreamLimits } from "./internal/options.js";
+import {
+  appendString,
+  COMPACTED_DELTAS,
+  createStringAppends,
+} from "./internal/string-appends.js";
 
 export { isStructuredStreamError } from "./internal/errors.js";
 export { prepareWasm as prepareStreamfold } from "./internal/wasm-runtime.js";
@@ -37,6 +42,7 @@ export class IncrementalJsonScanner {
   #fields = createFieldStates();
   #error;
   #immutable;
+  #appends = createStringAppends();
 
   constructor(options) {
     const limits = normalizeStreamLimits(options);
@@ -123,7 +129,7 @@ export class IncrementalJsonScanner {
   #apply(changes, complete) {
     let invalidated = false;
     if (this.#immutable)
-      this.#value = applyImmutableChanges(this.#value, changes);
+      this.#value = applyImmutableChanges(this.#value, changes, this.#appends);
     for (const change of changes) {
       const path = pathOf(change);
       if (change.op === "invalidate") {
@@ -146,12 +152,15 @@ export class IncrementalJsonScanner {
         this.#value = setAtPath(
           this.#value,
           path,
-          `${current}${change.value}`,
+          appendString(this.#appends, current, change.value),
           true,
         );
       }
     }
-    if (complete) completeField(this.#fields, []);
+    if (complete) {
+      completeField(this.#fields, []);
+      this.#appends = createStringAppends();
+    }
     return invalidated ? changes.filter(({ op }) => op !== "invalidate") : changes;
   }
 }
@@ -219,6 +228,7 @@ export class StructuredStreamPool {
     const entry = {
       scanner: createStructuredStream(this.#streamOptions),
       chunks: [],
+      blocks: [],
     };
     this.#streams.set(id, entry);
     if (initialChunk.length > 0) {
@@ -242,7 +252,15 @@ export class StructuredStreamPool {
         { id, operation: "push" },
       );
     }
-    if (delta !== "") entry.chunks.push(delta);
+    if (delta !== "") {
+      entry.chunks.push(delta);
+      // Every COMPACTED_DELTAS deltas are joined into one flat block, so the
+      // text keeps a byte or two per character instead of a string per delta.
+      if (entry.chunks.length >= COMPACTED_DELTAS) {
+        entry.blocks.push(entry.chunks.join(""));
+        entry.chunks = [];
+      }
+    }
     try {
       const update = entry.scanner.push(delta);
       return {
@@ -271,7 +289,8 @@ export class StructuredStreamPool {
     }
 
     try {
-      let text = entry.chunks.join("");
+      if (entry.chunks.length > 0) entry.blocks.push(entry.chunks.join(""));
+      let text = entry.blocks.join("");
       let changes;
       if (finalText !== undefined && finalText !== text) {
         entry.scanner.dispose();
