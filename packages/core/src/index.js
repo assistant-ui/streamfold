@@ -20,6 +20,17 @@ export const STREAMFOLD_ENGINE = "rust-wasm";
 
 let parserFinalizer;
 
+// Updates are built as literals with a fixed key order. Spreading the parser
+// state into a new object copies it through the runtime on every push.
+const toUpdate = (state, changes, partialValue) => ({
+  bytesSeen: state.bytesSeen,
+  depth: state.depth,
+  complete: state.complete,
+  inString: state.inString,
+  changes,
+  partialValue,
+});
+
 export class IncrementalJsonScanner {
   #parser;
   #value;
@@ -40,11 +51,7 @@ export class IncrementalJsonScanner {
     try {
       const update = pushWasmParser(this.#getParser(), chunk);
       const changes = this.#apply(update.changes, update.state.complete);
-      return {
-        ...update.state,
-        changes,
-        partialValue: this.#value,
-      };
+      return toUpdate(update.state, changes, this.#value);
     } catch (error) {
       throw this.#fail(error, "push");
     }
@@ -54,11 +61,7 @@ export class IncrementalJsonScanner {
     try {
       const update = finishWasmParser(this.#getParser());
       const changes = this.#apply(update.changes, update.state.complete);
-      return {
-        ...update.state,
-        changes,
-        partialValue: this.#value,
-      };
+      return toUpdate(update.state, changes, this.#value);
     } catch (error) {
       throw this.#fail(error, "finish");
     }
@@ -239,7 +242,16 @@ export class StructuredStreamPool {
     }
     if (delta !== "") entry.chunks.push(delta);
     try {
-      return { id, ...entry.scanner.push(delta) };
+      const update = entry.scanner.push(delta);
+      return {
+        id,
+        bytesSeen: update.bytesSeen,
+        depth: update.depth,
+        complete: update.complete,
+        inString: update.inString,
+        changes: update.changes,
+        partialValue: update.partialValue,
+      };
     } catch (error) {
       this.abort(id);
       throw annotateError(error, { id, operation: "push" });

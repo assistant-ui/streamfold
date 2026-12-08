@@ -37,6 +37,12 @@
   event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
   adapter mapper must return an array"). The example now returns `[]` for
   other events, as the API.md example does.
+- Build scanner, pool and built-in integration updates as object literals
+  instead of spreading the parser state into each one, so pool pushes and
+  `readStructured` spend less time per update. Updates keep the same keys in
+  the same order in both snapshot modes. Typed updates from a pool from another
+  copy of the package, a subclass that overrides `push`, or the caller's own
+  pool still carry every key that pool's `push` returns.
 
 ## 0.1.22
 
