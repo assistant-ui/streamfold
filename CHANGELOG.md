@@ -32,6 +32,11 @@
   call's `id`, and the example now checks for that. It also says how to tell
   a `max_tokens` cut-off from a body that stopped mid-call, which fails the
   same way at EOF with no `error.eventType`. No library code changed.
+- Fix the custom adapter example in MIGRATION.md failing on the first event
+  that isn't a tool event. Its mapper had no `default` case, so a text or ping
+  event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
+  adapter mapper must return an array"). The example now returns `[]` for
+  other events, as the API.md example does.
 
 ## 0.1.22
 
