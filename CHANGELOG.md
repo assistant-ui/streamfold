@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- Fix one tool call whose arguments never close crashing the whole process.
+  Each finished item in an open array or object kept a field-state node of
+  about 90 bytes, so `[0,0,0,…` sent in small deltas by a malicious or broken
+  OpenAI-compatible server retained 207 MiB of heap at 4 MiB of input, where
+  `JSON.parse` retains 20 MiB. With `--max-old-space-size=512`, V8 aborted the
+  process at about 8 MiB, inside the default 16 MiB `maxBytes`, and that ends
+  every stream, not just the one call. Field states now keep one entry per
+  open container on the path being written: the same input retains about
+  23 MiB and the read fails with `MAX_BYTES_EXCEEDED` at 16 MiB. Field states
+  are unchanged, except in live mode when you edit an open object:
+  `getFieldState` reads its finished keys from `partialValue`, so a key you
+  remove reads as `"partial"` and a key you add reads as `"complete"`.
 - Fix `pool.abort(id)` failing the whole read when it cancels one call of a
   built-in adapter. MIGRATION.md documents it as the way to cancel a call, but
   the call's next delta threw `UNKNOWN_STREAM` from the adapter, which then
