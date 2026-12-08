@@ -71,8 +71,9 @@
   instead of spreading the parser state into each one, so pool pushes and
   `readStructured` spend less time per update. Updates keep the same keys in
   the same order in both snapshot modes. Typed updates from a pool from another
-  copy of the package, a subclass that overrides `push`, or the caller's own
-  pool still carry every key that pool's `push` returns.
+  copy of the package, a subclass that overrides `push`, the caller's own pool,
+  or a `push` wrapped on the pool or on `StructuredStreamPool.prototype`, such
+  as by tracing, still carry every key that `push` returns.
 - Add new object keys and array items to live and immutable snapshots by
   assignment instead of `Object.defineProperty`, so no property descriptor is
   built for each one. Streaming 16 KB of records in 256-character chunks took

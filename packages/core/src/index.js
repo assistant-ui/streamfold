@@ -14,6 +14,7 @@ import {
   COMPACTED_DELTAS,
   createStringAppends,
 } from "./internal/string-appends.js";
+import { recordBuiltinPush } from "./internal/builtin-push.js";
 
 export { isStructuredStreamError } from "./internal/errors.js";
 export { prepareWasm as prepareStreamfold } from "./internal/wasm-runtime.js";
@@ -344,6 +345,7 @@ export class StructuredStreamPool {
     return this.#streams.size;
   }
 }
+recordBuiltinPush(StructuredStreamPool.prototype.push);
 
 export const createStructuredStreamPool = (options) =>
   new StructuredStreamPool(options);
