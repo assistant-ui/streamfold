@@ -107,6 +107,20 @@ that needed it throws `WASM_OUT_OF_MEMORY`; that stream stops, and every other
 stream continues. Lower `maxBytes` or `maxActiveStreams` to stay within the
 budget.
 
+The JavaScript heap holds the partial value and field states. `getFieldState`
+reports `"complete"` for a value the parser has finished and everything below
+it, and `"partial"` for the values it is still writing and paths it hasn't
+reached. Field states keep one entry per open container on the path being
+written, not one per value, and read an open object's finished keys from
+`partialValue`. In live mode, a key you remove from an open object therefore
+reads as `"partial"`, and a key you add reads as `"complete"`; array items
+don't depend on the value. On Node 24, a scanner fed 4 MiB of an array of
+zeros that never closes retains about 23 MiB of heap, close to the 20 MiB
+`JSON.parse` retains for the same array. Before, a field-state node per
+finished value retained 207 MiB, and a process limited to a 512 MiB heap
+aborted at about 8 MiB of input, inside the default `maxBytes`. Running out of
+JavaScript heap ends every stream in the process, not just one.
+
 Chunks contain Unicode text and are encoded as UTF-8. Valid surrogate pairs
 can span pushes; raw unpaired UTF-16 code units throw `INVALID_CHUNK` rather
 than being replaced with U+FFFD. Encode unpaired code units as JSON Unicode
