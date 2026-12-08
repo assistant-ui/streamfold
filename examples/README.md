@@ -618,7 +618,7 @@ try {
     console.log(update.id, update.partialValue);
   }
 } catch (error) {
-  // Any other error, such as a network failure, isn't about one call's input.
+  // An error without a call id, such as one the SDK throws, isn't about one call's input.
   if (!(error instanceof SyntaxError) || error.id === undefined) throw error;
   // Send this back in the next user message.
   const toolResult = {
@@ -631,6 +631,10 @@ try {
 ```
 
 One bad call ends the read, so other calls in the same message don't complete.
+A response body that stops in the middle of a call without an SDK error also
+fails with `INCOMPLETE_JSON` and the call's `id`, but with no `error.eventType`.
+A `max_tokens` cut-off has `error.eventType === "message_delta"`, so check it
+if you'd rather retry a dropped stream than send its text back.
 
 ### Cloudflare Workers AI
 

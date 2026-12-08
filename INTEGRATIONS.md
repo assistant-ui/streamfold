@@ -367,6 +367,9 @@ Through `@anthropic-ai/sdk` 1.14.0's decoder:
   `TRAILING_DATA`, `MISMATCHED_CLOSING`, or `UNEXPECTED_TOKEN` depending on
   what was wrong; whitespace-only input fails with `EMPTY_INPUT`. Each is a
   `SyntaxError`, and `error.id` is the call's id.
+- A response body that ends in the middle of a call ends the SDK's iteration
+  without an error. The read then fails with `INCOMPLETE_JSON` and the call's
+  id at EOF, so `error.eventType` is `undefined`.
 - The error doesn't carry the raw text, which Anthropic suggests sending back
   as `{"INVALID_JSON": "<raw text>"}` in an `is_error` tool result. Keep it
   yourself as the events pass; the example shows how.

@@ -7,7 +7,9 @@
   (`TRAILING_DATA`), `{"a":1]` (`MISMATCHED_CLOSING`), a leading `}`
   (`UNEXPECTED_TOKEN`) or whitespace (`EMPTY_INPUT`) was rethrown and the raw
   text was never sent back. Every one of these is a `SyntaxError` with the
-  call's `id`, and the example now checks for that. No library code changed.
+  call's `id`, and the example now checks for that. It also says how to tell
+  a `max_tokens` cut-off from a body that stopped mid-call, which fails the
+  same way at EOF with no `error.eventType`. No library code changed.
 
 ## 0.1.22
 

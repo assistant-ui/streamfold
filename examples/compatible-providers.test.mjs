@@ -172,6 +172,18 @@ test("Anthropic fine-grained streaming: every malformed input is caught by the R
   }
 });
 
+test("Anthropic fine-grained streaming: a body that stops mid-call fails at EOF, apart from a max_tokens cut-off", async () => {
+  // No content_block_stop, message_delta, or message_stop: the connection ended.
+  const events = anthropicEvents([[0, "toolu_dropped", ['{"filename":"poem.txt","text":"Roses']]], "tool_use").slice(0, 3);
+  const { source } = await anthropicStream(events);
+  const rawInputs = new Map();
+  const { error } = await collect(keepRawInputs(source, rawInputs), { integration: anthropic });
+  assert.equal(error?.code, "INCOMPLETE_JSON");
+  assert.equal(error.id, "toolu_dropped");
+  assert.equal(error.eventType, undefined);
+  assert.equal(isInvalidToolInput(error), true);
+});
+
 // Chat Completions-compatible SDKs and servers. Every fixture runs through
 // `openai` 7.47.0's `chat.completions.create({ stream: true })` decoder, which
 // JSON-parses each SSE `data` line and passes it on unchanged, so the adapter
