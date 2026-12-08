@@ -174,6 +174,7 @@ test("readStructured rejects a null or non-AbortSignal signal before reading", a
     [{}, "an object"],
     [{ aborted: false }, "an object"],
     [{ aborted: false, throwIfAborted() {} }, "an object"],
+    [{ aborted: false, throwIfAborted() {}, addEventListener() {} }, "an object"],
     [controller, "an object"],
     ["signal", '"signal"'],
     [() => {}, "a function"],

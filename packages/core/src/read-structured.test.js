@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { defineAdapter, IncrementalJsonScanner, readStructured } from "./index.js";
+import { anthropic } from "./anthropic.js";
 import { langchain } from "./langchain.js";
 import { vercelAI } from "./vercel-ai.js";
 
@@ -245,6 +246,26 @@ test("SDK completion history does not duplicate reused IDs at EOF", async () => 
     await collect(readStructured([], { integration: vercelAI })),
     [],
   );
+});
+
+test("a custom integration factory's full completion history is not replayed at EOF", async () => {
+  // A wrapper keeps the built-in history, which the reader can't clear, and
+  // Anthropic holds call b until a later event, so b completes in finish().
+  const logged = (pool, options) => {
+    const inner = anthropic(pool, options);
+    return { pushAll: (event) => inner.pushAll(event), finish: () => inner.finish() };
+  };
+  const call = (index, id, json) => [
+    { type: "content_block_start", index, content_block: { type: "tool_use", id, name: "w", input: {} } },
+    { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: json } },
+    { type: "content_block_stop", index },
+  ];
+  const updates = await collect(
+    readStructured([...call(0, "a", '{"x":1}'), ...call(1, "b", '{"y":2}')], { integration: logged }),
+  );
+  assert.deepEqual(updates.map(({ type, id }) => `${type}:${id}`), [
+    "start:a", "update:a", "complete:a", "start:b", "update:b", "complete:b",
+  ]);
 });
 
 test("managed SDK batches preserve backpressure and dispose on an early break", async (t) => {

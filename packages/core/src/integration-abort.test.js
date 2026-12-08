@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createStructuredStreamPool, readStructured } from "./index.js";
+import { agUI } from "./ag-ui.js";
 import { assistantUI } from "./assistant-ui.js";
+import { bedrock } from "./bedrock.js";
+import { cohere } from "./cohere.js";
 import { langchain } from "./langchain.js";
 import { openAI } from "./openai.js";
 import { vercelAI } from "./vercel-ai.js";
@@ -77,6 +80,27 @@ test("a cancelled call isn't restarted by its next delta", () => {
   assert.deepEqual(push(delta("b", '{"y":2}')), ["update:b"]);
   assert.deepEqual(push(done("b", '{"y":2}')), ["complete:b"]);
   assert.deepEqual(stream.finish().map(({ id }) => id), ["b"]);
+});
+
+test("finish() accepts a cancelled call that never received argument text", () => {
+  // These adapters fail finish() for an open call with no argument text, since
+  // its end event never arrived. A cancelled call is no longer open.
+  for (const [name, integration, start] of [
+    ["vercelAI", vercelAI, { type: "tool-input-start", toolCallId: "a", toolName: "w" }],
+    ["bedrock", bedrock, { contentBlockStart: { contentBlockIndex: 0, start: { toolUse: { toolUseId: "a", name: "w" } } } }],
+    ["agUI", agUI, { type: "TOOL_CALL_START", toolCallId: "a", toolCallName: "w" }],
+    [
+      "cohere",
+      cohere,
+      { type: "tool-call-start", index: 0, delta: { message: { toolCalls: { id: "a", type: "function", function: { name: "w", arguments: "" } } } } },
+    ],
+  ]) {
+    const pool = createStructuredStreamPool();
+    const stream = integration(pool);
+    assert.deepEqual(summarize(stream.pushAll(start)), ["start:a"], name);
+    assert.equal(pool.abort("a"), true);
+    assert.deepEqual(stream.finish(), [], name);
+  }
 });
 
 test("a new start reuses a cancelled call's id", () => {

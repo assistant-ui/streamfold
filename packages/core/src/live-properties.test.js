@@ -55,6 +55,22 @@ test("live updates still reject properties made nonconfigurable by consumers", (
   }
 });
 
+test("live updates rethrow an error from a caller's proxy unchanged", () => {
+  const scanner = createStructuredStream();
+  try {
+    const value = scanner.push('{"store":{"text":"a').partialValue;
+    const failure = new Error("store rejected the write");
+    value.store = new Proxy(value.store, {
+      defineProperty() {
+        throw failure;
+      },
+    });
+    assert.throws(() => scanner.push('b"}}'), (error) => error === failure);
+  } finally {
+    scanner.dispose();
+  }
+});
+
 test("new live properties bypass inherited setters", () => {
   const scanner = createStructuredStream();
   try {
