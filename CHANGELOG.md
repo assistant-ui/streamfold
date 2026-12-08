@@ -116,6 +116,19 @@
   a scanner and 2.3 in a pool. Streaming 1 MiB through a pool takes 12–14% less
   time, and at 8 MiB a pool's `finish()` takes 11 ms instead of 74. Values,
   `partialValue` identity, and `changes` are unchanged in both snapshot modes.
+- Spend less CPU on each streamed event. `readStructured` without a `signal`
+  now creates two fewer promises per event, a `defineAdapter` adapter builds
+  each update without copying it, per-event bookkeeping skips array writes
+  that change nothing, and `getFieldState` no longer looks up the value it
+  already knows is partial. Updates, field states, cleanup, and errors are
+  unchanged. On Node 24 (Apple M1, a shared machine at load 7–106), one
+  streamed tool call read through `readStructured` used 7–20% less median
+  main-thread CPU across the OpenAI Responses, Chat Completions, Anthropic,
+  Vercel AI, and Gemini adapters, and 17% less through a `defineAdapter`
+  adapter, against an A/A spread of up to 5%. A repeat at load 5–16 measured
+  10% less for Anthropic and 5% for OpenAI Responses, against A/A spreads of
+  7% and 6%. Reads with a `signal`, and `getFieldState` on a 2,000-key
+  object, showed no change beyond noise.
 
 ## 0.1.22
 

@@ -106,9 +106,16 @@ export function defineAdapter(mapEvent) {
                 if (typeof operation.text !== "string") {
                   throw new TypeError("An adapter delta must include text");
                 }
+                const update = pool.push(id, operation.text);
                 updates.push({
                   type: "update",
-                  ...pool.push(id, operation.text),
+                  id: update.id,
+                  bytesSeen: update.bytesSeen,
+                  depth: update.depth,
+                  complete: update.complete,
+                  inString: update.inString,
+                  changes: update.changes,
+                  partialValue: update.partialValue,
                 });
                 break;
               case "end":

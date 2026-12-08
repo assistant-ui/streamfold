@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   createStructuredStream,
   createStructuredStreamPool,
+  defineAdapter,
   readStructured,
   StructuredStreamPool,
 } from "./index.js";
@@ -87,6 +88,23 @@ for (const snapshots of modes) {
     });
     assert.deepEqual(late.map(({ type }) => type), ["start", "complete"]);
     for (const update of late) assert.deepEqual(keysOf(update), typed[update.type]);
+  });
+
+  test(`custom adapter updates keep their keys and key order (${snapshots})`, () => {
+    const stream = defineAdapter((event) => event)({ snapshots });
+    const updates = [
+      [{ type: "start", id: "a" }],
+      ...chunks.map((text) => [{ type: "delta", id: "a", text }]),
+      [{ type: "end", id: "a" }],
+      [{ type: "start", id: "b" }, { type: "delta", id: "b", text: '{"x":1}' }],
+    ].flatMap((event) => stream.pushAll(event));
+    // A call still open when the source ends completes from `finish()`.
+    updates.push(...stream.finish());
+    assert.deepEqual(
+      updates.map(({ type }) => type),
+      ["start", ...chunks.map(() => "update"), "complete", "start", "update", "complete"],
+    );
+    for (const update of updates) assert.deepEqual(keysOf(update), typed[update.type]);
   });
 
   test(`readStructured updates keep their keys and key order (${snapshots})`, async () => {

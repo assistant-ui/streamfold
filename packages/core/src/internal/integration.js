@@ -76,9 +76,11 @@ const assertArguments = (pool, adapter, options) => {
   }
 };
 
+// A reader clears this after every event. Writing an array's length costs a
+// runtime call even when it is already 0, so the write is skipped then.
 export const clearCompletionHistory = (stream) => {
   const state = integrationStates.get(stream);
-  if (state !== undefined) state.completed.length = 0;
+  if (state !== undefined && state.completed.length !== 0) state.completed.length = 0;
 };
 
 export const disposeIntegration = (stream) => {

@@ -187,3 +187,56 @@ test("abort interrupts promised sync cleanup and observes its late rejection", a
   assert.equal(closes, 1);
   assert.equal(getEventListeners(controller.signal, "abort").length, 0);
 });
+
+// Without a signal, `next()` is the read itself, so these pin the end and error
+// paths to the same behavior as the signalled reader.
+test("an ended source is released without cleanup, and a failed one is closed once", async () => {
+  const events = [[{ type: "start", id: "a" }], [{ type: "delta", id: "a", text: "{}" }]];
+  for (const signal of [undefined, new AbortController().signal]) {
+    for (const symbol of [Symbol.iterator, Symbol.asyncIterator]) {
+      for (const failure of [undefined, new Error("source failed")]) {
+        let reads = 0;
+        let closes = 0;
+        const source = {
+          [symbol]() {
+            return this;
+          },
+          next() {
+            if (reads === events.length && failure) throw failure;
+            return reads < events.length ? { done: false, value: events[reads++] } : { done: true };
+          },
+          return() {
+            closes++;
+            return { done: true };
+          },
+        };
+        const types = [];
+        const reading = (async () => {
+          for await (const update of readStructured(source, { adapter, signal })) types.push(update.type);
+        })();
+        if (failure) await assert.rejects(reading, (error) => error === failure);
+        else await reading;
+        // The call left open by the source completes from `finish()`.
+        assert.deepEqual(types, failure ? ["start", "update"] : ["start", "update", "complete"]);
+        assert.equal(closes, failure ? 1 : 0);
+      }
+    }
+
+    let cancels = 0;
+    const stream = new ReadableStream({
+      start(controller) {
+        for (const event of events) controller.enqueue(event);
+        controller.close();
+      },
+      cancel() {
+        cancels++;
+      },
+    });
+    const locked = [];
+    for await (const update of readStructured(stream, { adapter, signal })) locked.push(stream.locked);
+    // The lock is released when the stream ends, before `finish()` completes the call.
+    assert.deepEqual(locked, [true, true, false]);
+    assert.equal(cancels, 0);
+    if (signal) assert.equal(getEventListeners(signal, "abort").length, 0);
+  }
+});
