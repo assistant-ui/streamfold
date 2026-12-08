@@ -113,6 +113,11 @@
         font: inherit;
       }
       .rows { display: grid; gap: 22px; }
+      .notice { margin: 0; color: #bac4cf; font-size: 14px; }
+      .notice code {
+        color: #f3f7fb;
+        font: 13px ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
       .row-label {
         display: flex;
         justify-content: space-between;
@@ -255,7 +260,9 @@
       const formatTime = (value) =>
         value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${value.toFixed(2)} ms`;
 
-      const data = await fetch("/results").then((response) => response.json());
+      // `pnpm bench` writes the results; a fresh clone has none yet.
+      const response = await fetch("/results");
+      const data = response.ok ? await response.json() : { results: [] };
       const baselineRows = data.results.filter(
         (row) => row.implementation === "repair-and-reparse",
       );
@@ -311,17 +318,28 @@
         }
       };
 
-      select.addEventListener("change", render);
-      select.selectedIndex = Math.max(0, baselineRows.length - 3);
-      render();
+      if (baselineRows.length === 0) {
+        const notice = document.createElement("p");
+        notice.className = "notice";
+        notice.innerHTML =
+          response.ok || response.status === 404
+            ? "No benchmark results yet. Run <code>pnpm bench</code>, then reload this page."
+            : `The benchmark results failed to load (HTTP ${response.status}).`;
+        document.getElementById("rows").replaceChildren(notice);
+        select.disabled = true;
+      } else {
+        select.addEventListener("change", render);
+        select.selectedIndex = Math.max(0, baselineRows.length - 3);
+        render();
 
-      if (new URLSearchParams(location.search).has("demo")) {
-        let index = select.selectedIndex;
-        setInterval(() => {
-          index = (index + 1) % select.options.length;
-          select.selectedIndex = index;
-          render();
-        }, 2400);
+        if (new URLSearchParams(location.search).has("demo")) {
+          let index = select.selectedIndex;
+          setInterval(() => {
+            index = (index + 1) % select.options.length;
+            select.selectedIndex = index;
+            render();
+          }, 2400);
+        }
       }
     </script>
   </body>
