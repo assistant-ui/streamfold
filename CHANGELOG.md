@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- **Behavior change:** Malformed input reports the same error `code` and
+  `byteOffset` however it is split into pushes. The scanner checks a chunk's
+  brackets and limits before the parser reads any of it, but it skips most
+  syntax, so a whole-document push reported a later bracket error than the same
+  text in smaller chunks. `{"a":1x}}` failed with `TRAILING_DATA` at 8 when
+  pushed whole and with `INVALID_JSON` at 6, the `x`, when split before the
+  `}}`. `[x,[[[` with `maxDepth: 3` failed with `MAX_DEPTH_EXCEEDED`, which
+  points at the limit, instead of `INVALID_JSON` at 1. A whole push now reports
+  what split pushes already did: the first byte the parser rejects, or
+  `MAX_DEPTH_EXCEEDED` only when the bracket that exceeds the limit is that
+  byte or an earlier one. A bracket or separator after a top-level number or
+  literal and whitespace, such as `1 }`, now fails with `TRAILING_DATA` in
+  every split; it reported `UNEXPECTED_TOKEN` unless a push ended at the
+  whitespace. `MAX_BYTES_EXCEEDED` still rejects a whole push and reports the
+  bytes accepted before it. Valid input is unchanged.
 - Fix one tool call whose arguments never close crashing the whole process.
   Each finished item in an open array or object kept a field-state node of
   about 90 bytes, so `[0,0,0,…` sent in small deltas by a malicious or broken

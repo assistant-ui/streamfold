@@ -1406,6 +1406,13 @@ Streamfold annotates the original error, preserving `instanceof SyntaxError`,
 | `id`, `operation` | Pool call and operation, when known; scanners supply `operation` |
 | `adapter`, `eventType` | Built-in adapter name and event type, when known; `finish()` has no event type |
 
+A parser error's `code` and `byteOffset` don't depend on how the input is split
+into pushes. The offset is the first byte the parser rejects; a malformed
+number such as `1-2` is rejected at the byte after it, or at the end of the
+input. `MAX_DEPTH_EXCEEDED` wins only when the bracket that exceeds `maxDepth`
+is that byte or an earlier one. `MAX_BYTES_EXCEEDED` rejects a whole push, so
+its `byteOffset` is the number of bytes accepted before that push.
+
 Error codes include `UNEXPECTED_TOKEN`, `MISMATCHED_CLOSING`, `TRAILING_DATA`,
 `EMPTY_INPUT`, `INCOMPLETE_JSON`, `INVALID_JSON`, `PARSER_ERROR`,
 `MAX_BYTES_EXCEEDED`, `MAX_DEPTH_EXCEEDED`, `MAX_ACTIVE_STREAMS_EXCEEDED`,

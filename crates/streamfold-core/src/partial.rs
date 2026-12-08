@@ -1056,7 +1056,7 @@ impl StructuredJsonParser {
     }
 
     pub fn push(&mut self, chunk: &[u8]) -> Result<StreamState, StreamError> {
-        let state = self.scanner.push(chunk)?;
+        let state = self.scan(chunk)?;
         self.values.push(chunk)?;
         Ok(state)
     }
@@ -1069,8 +1069,31 @@ impl StructuredJsonParser {
         chunk: &[u8],
         patch_limit: usize,
     ) -> Result<Option<usize>, StreamError> {
-        self.scanner.push(chunk)?;
+        self.scan(chunk)?;
         self.values.push_from(chunk, 0, patch_limit)
+    }
+
+    /// Checks the whole chunk's structure and limits before any patch is
+    /// built. The scanner does not check every byte, so when it rejects one,
+    /// the bytes before it are parsed first and an error there is reported
+    /// instead. That is the error the same input reports when it is pushed in
+    /// smaller chunks.
+    fn scan(&mut self, chunk: &[u8]) -> Result<StreamState, StreamError> {
+        let start = self.scanner.bytes_seen;
+        let error = match self.scanner.push(chunk) {
+            Ok(state) => return Ok(state),
+            Err(error) => error,
+        };
+        let checked = &chunk[..error.offset().saturating_sub(start).min(chunk.len())];
+        let mut next = (!checked.is_empty()).then_some(0);
+        while let Some(index) = next {
+            next = self
+                .values
+                .push_from(checked, index, RETAINED_PATCH_BYTES)?;
+        }
+        // The caller discards the patches of a failed call.
+        self.values.shared_path = 0;
+        Err(error)
     }
 
     pub fn resume(
@@ -1425,6 +1448,81 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Pushes `input` in two parts with `push`, and again with `push_bounded`
+    /// one patch at a time, and returns both results.
+    fn push_split(input: &[u8], split: usize, max_depth: usize) -> [Result<(), StreamError>; 2] {
+        let (first, second) = input.split_at(split);
+        let mut whole = StructuredJsonParser::with_limits(max_depth, crate::DEFAULT_MAX_BYTES);
+        let pushed = whole
+            .push(first)
+            .and_then(|_| whole.push(second))
+            .map(|_| ());
+        let mut batched = StructuredJsonParser::with_limits(max_depth, crate::DEFAULT_MAX_BYTES);
+        let bounded = [first, second].into_iter().try_for_each(|chunk| {
+            let mut next = batched.push_bounded(chunk, 1)?;
+            while let Some(index) = next {
+                next = batched.resume(chunk, index, 1)?;
+            }
+            Ok(())
+        });
+        [pushed, bounded]
+    }
+
+    #[test]
+    fn reports_the_first_invalid_byte_however_the_input_is_split() {
+        let cases: [(&[u8], usize, StreamError); 9] = [
+            (b"\\}", 128, StreamError::InvalidJson { offset: 0 }),
+            (b"\x01]", 128, StreamError::InvalidJson { offset: 0 }),
+            (b"6\"\"}", 128, StreamError::TrailingData { offset: 1 }),
+            (br#"{"a":1x}}"#, 128, StreamError::InvalidJson { offset: 6 }),
+            (b"[x,[[[", 3, StreamError::InvalidJson { offset: 1 }),
+            (
+                b"[[[[x",
+                3,
+                StreamError::MaxDepthExceeded {
+                    offset: 3,
+                    limit: 3,
+                },
+            ),
+            (b"1 }", 128, StreamError::TrailingData { offset: 2 }),
+            (b"1-2 }", 128, StreamError::InvalidJson { offset: 3 }),
+            (
+                br#"{"x"]"#,
+                128,
+                StreamError::MismatchedClosing {
+                    offset: 4,
+                    byte: b']',
+                },
+            ),
+        ];
+        for (input, max_depth, expected) in cases {
+            for split in 0..=input.len() {
+                assert_eq!(
+                    push_split(input, split, max_depth),
+                    [Err(expected.clone()), Err(expected.clone())],
+                    "{input:?} split at {split}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_long_whole_push_reports_its_first_invalid_byte() {
+        let value = "a".repeat(3 * RETAINED_PATCH_BYTES);
+        let input = format!(r#"[{{"a":"{value}"}},"{value}",x]]"#);
+        let invalid = input.len() - 3;
+        for split in [input.len(), invalid, invalid + 1, input.len() / 2] {
+            assert_eq!(
+                push_split(input.as_bytes(), split, 128),
+                [
+                    Err(StreamError::InvalidJson { offset: invalid }),
+                    Err(StreamError::InvalidJson { offset: invalid }),
+                ],
+                "split at {split}"
+            );
         }
     }
 
