@@ -446,6 +446,14 @@ test("byte-limit failures report the accepted UTF-8 offset and stay terminal", (
   }
 });
 
+test("disposing a failed scanner makes later calls report STREAM_DISPOSED", () => {
+  const scanner = new IncrementalJsonScanner();
+  assert.throws(() => scanner.push("{]"), { code: "MISMATCHED_CLOSING" });
+  scanner.dispose();
+  assert.throws(() => scanner.push("{}"), { code: "STREAM_DISPOSED" });
+  assert.throws(() => scanner.finish(), { code: "STREAM_DISPOSED" });
+});
+
 test("bounds active streams and cleans up failed pool entries", () => {
   const bounded = new StructuredStreamPool({ maxActiveStreams: 1 });
   bounded.start("first");

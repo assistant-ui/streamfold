@@ -65,29 +65,33 @@ export function createStructuredStream(
   options?: StructuredStreamIntegrationOptions,
 ): BatchEventStructuredStream<OpenAiResponsesToolEvent, string>;
 
-/** Structural input for decoded Chat Completions chunks, not raw SSE bytes. */
+/**
+ * Structural input for decoded Chat Completions chunks, not raw SSE bytes.
+ * Compatible servers send `null` where OpenAI omits a field, and some omit the
+ * tool `index`; the adapter reads both as omitted.
+ */
 export type OpenAiChatCompletionsEvent =
   | {
-      readonly choices: readonly {
+      readonly choices?: readonly {
         readonly index: number;
         readonly finish_reason?: string | null | undefined;
-        readonly delta: {
+        readonly delta?: {
           readonly content?: string | null | undefined;
           readonly function_call?: unknown;
           readonly tool_calls?: readonly {
-            readonly index: number;
-            readonly id?: string | undefined;
-            readonly type?: string | undefined;
+            readonly index?: number | null | undefined;
+            readonly id?: string | null | undefined;
+            readonly type?: string | null | undefined;
             readonly function?: {
-              readonly name?: string | undefined;
-              readonly arguments?: string | undefined;
+              readonly name?: string | null | undefined;
+              readonly arguments?: string | null | undefined;
             } | undefined;
             readonly custom?: unknown;
-          }[] | undefined;
-        };
-      }[];
+          }[] | null | undefined;
+        } | null | undefined;
+      }[] | null | undefined;
     }
-  | { readonly error: Error | { readonly message?: string | undefined } };
+  | { readonly error: Error | { readonly message?: string | null | undefined } };
 
 /**
  * Parse function tool arguments from one Chat Completions request.

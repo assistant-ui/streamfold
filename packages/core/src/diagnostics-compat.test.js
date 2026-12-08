@@ -74,6 +74,22 @@ test("custom operation errors include call context even if diagnostics throw", (
   assert.throws(() => stream.finish(), { code: "INTEGRATION_ERROR" });
 });
 
+test("custom sessions that map tool operations don't report NO_TOOL_EVENTS", () => {
+  const diagnostics = [];
+  const stream = defineAdapter((event) => event.operations)({
+    onDiagnostic: (diagnostic) => diagnostics.push(diagnostic.code),
+  });
+  stream.pushAll({
+    operations: [
+      { type: "start", id: "a" },
+      { type: "delta", id: "a", text: "{}" },
+      { type: "end", id: "a" },
+    ],
+  });
+  assert.deepEqual(stream.finish(), []);
+  assert.deepEqual(diagnostics, []);
+});
+
 test("custom no-match diagnostics happen once and never warn for unused sessions", () => {
   const diagnostics = [];
   const create = defineAdapter(() => []);

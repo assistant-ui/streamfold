@@ -1,8 +1,11 @@
 import { pathOf } from "./patch-paths.js";
 import { appendString } from "./string-appends.js";
 
+// Targets are fresh copies. Assignment matches defineProperty for an own key or
+// a key absent from the whole prototype chain; `__proto__` and inherited keys
+// are defined so an inherited setter never runs.
 const setOwn = (target, key, value, exists) => {
-  if (exists) {
+  if (exists || !(key in target)) {
     target[key] = value;
     return;
   }

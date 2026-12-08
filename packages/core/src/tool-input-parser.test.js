@@ -18,6 +18,20 @@ test("embedded tool parsers isolate calls and preserve nested partial snapshots"
   }
 });
 
+test("embedded tool parsers return frozen snapshots even when options ask for live ones", () => {
+  const parser = createToolInputParser({ snapshots: "live" });
+  try {
+    const first = parser.push('{"text":"hel');
+    const second = parser.push('lo"}');
+    assert.equal(Object.isFrozen(first), true);
+    assert.notEqual(first, second);
+    assert.deepEqual(first, { text: "hel" });
+    assert.deepEqual(second, { text: "hello" });
+  } finally {
+    parser.dispose();
+  }
+});
+
 test("embedded tool parsers preserve split Unicode and escaped lone surrogates", () => {
   const parser = createToolInputParser();
   try {

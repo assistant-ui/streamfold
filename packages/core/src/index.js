@@ -25,10 +25,21 @@ export const STREAMFOLD_ENGINE = "rust-wasm";
 
 let parserFinalizer;
 
+// Updates are built as literals with a fixed key order. Spreading the parser
+// state into a new object copies it through the runtime on every push.
+const toUpdate = (state, changes, partialValue) => ({
+  bytesSeen: state.bytesSeen,
+  depth: state.depth,
+  complete: state.complete,
+  inString: state.inString,
+  changes,
+  partialValue,
+});
+
 export class IncrementalJsonScanner {
   #parser;
   #value;
-  #completion = createCompletionNode();
+  #fields = createFieldStates();
   #error;
   #immutable;
   #appends = createStringAppends();
@@ -46,11 +57,7 @@ export class IncrementalJsonScanner {
     try {
       const update = pushWasmParser(this.#getParser(), chunk);
       const changes = this.#apply(update.changes, update.state.complete);
-      return {
-        ...update.state,
-        changes,
-        partialValue: this.#value,
-      };
+      return toUpdate(update.state, changes, this.#value);
     } catch (error) {
       throw this.#fail(error, "push");
     }
@@ -60,11 +67,7 @@ export class IncrementalJsonScanner {
     try {
       const update = finishWasmParser(this.#getParser());
       const changes = this.#apply(update.changes, update.state.complete);
-      return {
-        ...update.state,
-        changes,
-        partialValue: this.#value,
-      };
+      return toUpdate(update.state, changes, this.#value);
     } catch (error) {
       throw this.#fail(error, "finish");
     }
@@ -83,7 +86,7 @@ export class IncrementalJsonScanner {
   }
 
   getFieldState(path) {
-    return isFieldComplete(this.#completion, path) ? "complete" : "partial";
+    return isFieldComplete(this.#fields, this.#value, path) ? "complete" : "partial";
   }
 
   get backend() {
@@ -130,18 +133,20 @@ export class IncrementalJsonScanner {
     for (const change of changes) {
       const path = pathOf(change);
       if (change.op === "invalidate") {
-        if (!complete) invalidateField(this.#completion, path);
+        if (!complete) openField(this.#fields, path);
         invalidated = true;
       } else if (change.op === "complete") {
-        if (!complete) markFieldComplete(this.#completion, path);
+        if (!complete) completeField(this.#fields, path);
       } else if (change.op === "set") {
-        if (!complete) invalidateField(this.#completion, path);
-        if (this.#immutable) continue;
-        this.#value = setAtPath(
-          this.#value,
-          path,
-          cloneJsonValue(change.value),
-        );
+        if (!complete) openField(this.#fields, path);
+        if (!this.#immutable) {
+          this.#value = setAtPath(
+            this.#value,
+            path,
+            cloneJsonValue(change.value),
+          );
+        }
+        if (!complete) openContainer(this.#fields, change.value);
       } else if (!this.#immutable) {
         const current = getAtPath(this.#value, path);
         this.#value = setAtPath(
@@ -153,7 +158,7 @@ export class IncrementalJsonScanner {
       }
     }
     if (complete) {
-      markFieldComplete(this.#completion, []);
+      completeField(this.#fields, []);
       this.#appends = createStringAppends();
     }
     return invalidated ? changes.filter(({ op }) => op !== "invalidate") : changes;
@@ -257,7 +262,16 @@ export class StructuredStreamPool {
       }
     }
     try {
-      return { id, ...entry.scanner.push(delta) };
+      const update = entry.scanner.push(delta);
+      return {
+        id,
+        bytesSeen: update.bytesSeen,
+        depth: update.depth,
+        complete: update.complete,
+        inString: update.inString,
+        changes: update.changes,
+        partialValue: update.partialValue,
+      };
     } catch (error) {
       this.abort(id);
       throw annotateError(error, { id, operation: "push" });
@@ -369,6 +383,12 @@ const setAtPath = (root, path, value, append = false) => {
         target[key] = value;
         return root;
       }
+    } else if (!(key in target)) {
+      // With no own or inherited property to run a setter or reject the write,
+      // assignment creates the same data property as defineProperty, without
+      // building a descriptor. `__proto__` and inherited keys are defined.
+      target[key] = value;
+      return root;
     }
     Object.defineProperty(target, key, {
       configurable: true,
@@ -387,45 +407,71 @@ const setAtPath = (root, path, value, append = false) => {
   return root;
 };
 
-const createCompletionNode = () => ({ complete: false, children: undefined });
+// The parser finishes values in document order, so only the values on the path
+// it is still writing are partial. `path` holds that path's keys. `containers`
+// has one entry per open container on it, root first: -1 for an object, or the
+// number of finished items for an array. Every other item below that count,
+// and every other key the open object has, is complete. This keeps field states
+// to the depth of the document: a node per finished value let one unclosed
+// array of 2 million numbers hold over 200 MiB of heap.
+const createFieldStates = () => ({ complete: false, path: [], containers: [] });
 
-const markFieldComplete = (root, path) => {
-  let node = root;
-  for (const segment of path) {
-    const key = String(segment);
-    let child = node.children?.get(key);
-    if (child === undefined) {
-      child = createCompletionNode();
-      (node.children ??= new Map()).set(key, child);
-    }
-    node = child;
-  }
-  node.complete = true;
-  node.children = undefined;
-};
-
-const invalidateField = (root, path) => {
-  if (path.length === 0) {
-    root.complete = false;
-    root.children = undefined;
+// Starts writing the value at `path`, or restarts it for a duplicate key or a
+// replacement number. Its parents are the open containers already on the path.
+const openField = (fields, path) => {
+  const depth = path.length;
+  if (depth === 0) {
+    fields.complete = false;
+    fields.path.length = 0;
+    fields.containers.length = 0;
     return;
   }
-
-  let node = root;
-  for (let index = 0; index < path.length - 1; index++) {
-    node = node.children?.get(String(path[index]));
-    if (node === undefined) return;
-  }
-  node.children?.delete(String(path.at(-1)));
+  if (fields.containers.length > depth) fields.containers.length = depth;
+  fields.path.length = depth - 1;
+  fields.path.push(String(path[depth - 1]));
 };
 
-const isFieldComplete = (root, path) => {
-  let node = root;
-  if (node.complete) return true;
+// Called after `openField` once a `set` has written an object or array.
+const openContainer = (fields, value) => {
+  if (value !== null && typeof value === "object")
+    fields.containers.push(Array.isArray(value) ? 0 : -1);
+};
+
+const completeField = (fields, path) => {
+  const depth = path.length;
+  if (depth === 0) {
+    fields.complete = true;
+    fields.path.length = 0;
+    fields.containers.length = 0;
+    return;
+  }
+  if (fields.containers.length > depth) fields.containers.length = depth;
+  fields.path.length = depth - 1;
+  if (fields.containers[depth - 1] >= 0)
+    fields.containers[depth - 1] = Number(path[depth - 1]) + 1;
+};
+
+const isFinishedIndex = (key, finished) => {
+  const index = Number(key);
+  return Number.isInteger(index) && index >= 0 && index < finished && String(index) === key;
+};
+
+const hasOwnKey = (container, key) =>
+  container !== null && typeof container === "object" && Object.hasOwn(container, key);
+
+const isFieldComplete = (fields, value, path) => {
+  if (fields.complete) return true;
+  let depth = 0;
+  let container = value;
   for (const segment of path) {
-    node = node.children?.get(String(segment));
-    if (node === undefined) return false;
-    if (node.complete) return true;
+    const key = String(segment);
+    const finished = fields.containers[depth];
+    // Below a value that is not an open container.
+    if (finished === undefined) return false;
+    if (key !== fields.path[depth])
+      return finished < 0 ? hasOwnKey(container, key) : isFinishedIndex(key, finished);
+    container = hasOwnKey(container, key) ? container[key] : undefined;
+    depth++;
   }
   return false;
 };
