@@ -107,6 +107,19 @@ that needed it throws `WASM_OUT_OF_MEMORY`; that stream stops, and every other
 stream continues. Lower `maxBytes` or `maxActiveStreams` to stay within the
 budget.
 
+String values are kept on the JavaScript heap, not in Wasm memory. JavaScript
+engines store `a + b` as a node that points at both strings, so a string grown
+one small append at a time would keep a node and a delta string for every
+append: on Node 24, about 15 bytes per character for 4-character deltas.
+Every 1,024 appends to one string, Streamfold joins the recent deltas into one
+flat block. An open string then takes about 1 byte per character, or 2 for
+text outside Latin-1, plus fewer than 1,024 recent deltas. A pool also keeps
+the streamed text for `finish()` and joins it the same way, about 1 more byte
+per character. On Node 24, a 1 MiB string streamed in 4-character deltas
+holds 1.2 bytes per character in a scanner and 2.3 in a pool, down from 14.8
+and 24. Values, `partialValue` identity, and `changes` are the same as
+without joining, in both snapshot modes.
+
 Chunks contain Unicode text and are encoded as UTF-8. Valid surrogate pairs
 can span pushes; raw unpaired UTF-16 code units throw `INVALID_CHUNK` rather
 than being replaced with U+FFFD. Encode unpaired code units as JSON Unicode
