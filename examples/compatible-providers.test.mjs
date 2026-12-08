@@ -151,6 +151,39 @@ test("Anthropic fine-grained streaming: invalid input fails with INVALID_JSON an
   }
 });
 
+// Mirrors the recovery check in examples/README.md.
+const isInvalidToolInput = (error) => error instanceof SyntaxError && error.id !== undefined;
+
+test("Anthropic fine-grained streaming: every malformed input is caught by the README's recovery check", async () => {
+  for (const [code, fragments, stopReason = "tool_use"] of [
+    ["INCOMPLETE_JSON", ['{"filename":"poem.txt","text":"Roses'], "max_tokens"],
+    ["INVALID_JSON", ['{"filename":"a.txt","text":"say "hi""}']],
+    ["TRAILING_DATA", ['{"filename":"a.txt"}}']],
+    ["MISMATCHED_CLOSING", ['{"filename":"a.txt"]']],
+    ["UNEXPECTED_TOKEN", ["}"]],
+    ["EMPTY_INPUT", ["  "]],
+  ]) {
+    const { source } = await anthropicStream(anthropicEvents([[0, "toolu_bad", fragments]], stopReason));
+    const rawInputs = new Map();
+    const { error } = await collect(keepRawInputs(source, rawInputs), { integration: anthropic });
+    assert.equal(error?.code, code);
+    assert.equal(isInvalidToolInput(error), true, code);
+    assert.equal(rawInputs.get(error.id), fragments.join(""), code);
+  }
+});
+
+test("Anthropic fine-grained streaming: a body that stops mid-call fails at EOF, apart from a max_tokens cut-off", async () => {
+  // No content_block_stop, message_delta, or message_stop: the connection ended.
+  const events = anthropicEvents([[0, "toolu_dropped", ['{"filename":"poem.txt","text":"Roses']]], "tool_use").slice(0, 3);
+  const { source } = await anthropicStream(events);
+  const rawInputs = new Map();
+  const { error } = await collect(keepRawInputs(source, rawInputs), { integration: anthropic });
+  assert.equal(error?.code, "INCOMPLETE_JSON");
+  assert.equal(error.id, "toolu_dropped");
+  assert.equal(error.eventType, undefined);
+  assert.equal(isInvalidToolInput(error), true);
+});
+
 // Chat Completions-compatible SDKs and servers. Every fixture runs through
 // `openai` 7.47.0's `chat.completions.create({ stream: true })` decoder, which
 // JSON-parses each SSE `data` line and passes it on unchanged, so the adapter

@@ -24,6 +24,14 @@
   `NO_TOOL_EVENTS` for a text-only stream. The signal was only checked before
   each yielded update, and a finish with nothing left to yield had none. The
   read now rejects with `signal.reason`, as API.md documents.
+- Fix the Anthropic fine-grained tool streaming recovery example. It caught
+  only `INVALID_JSON` and `INCOMPLETE_JSON`, so input such as `{"a":1}}`
+  (`TRAILING_DATA`), `{"a":1]` (`MISMATCHED_CLOSING`), a leading `}`
+  (`UNEXPECTED_TOKEN`) or whitespace (`EMPTY_INPUT`) was rethrown and the raw
+  text was never sent back. Every one of these is a `SyntaxError` with the
+  call's `id`, and the example now checks for that. It also says how to tell
+  a `max_tokens` cut-off from a body that stopped mid-call, which fails the
+  same way at EOF with no `error.eventType`. No library code changed.
 
 ## 0.1.22
 

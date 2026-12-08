@@ -624,8 +624,9 @@ finalization, and managed reader disposal, including cancellation and early
 return. Successful manual integrations still retain their completion history.
 With fine-grained tool streaming (`eager_input_streaming: true`), the API
 doesn't validate tool input, so a block can close with cut-off or invalid
-JSON. The read then fails with `INCOMPLETE_JSON` or `INVALID_JSON` and the
-call's `id`, and other calls in the message don't complete. The error doesn't
+JSON. The read then fails with a `SyntaxError` that has the call's `id`, such
+as `INCOMPLETE_JSON`, `INVALID_JSON`, or `TRAILING_DATA`, and other calls in
+the message don't complete. The error doesn't
 carry the raw text; [examples/README.md](examples/README.md#anthropic-fine-grained-tool-streaming)
 shows how to keep it.
 
