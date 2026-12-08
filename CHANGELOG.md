@@ -121,7 +121,10 @@
   each update without copying it, per-event bookkeeping skips array writes
   that change nothing, and `getFieldState` no longer looks up the value it
   already knows is partial. Updates, field states, cleanup, and errors are
-  unchanged. On Node 24 (Apple M1, a shared machine at load 7–106), one
+  unchanged. On Node 24 (Apple M1), `benchmarks/managed-reads.mjs` at load
+  5–6 measured 15–22% less median time reading 1,000 ignored events without
+  a `signal`, and 12–15% less for a 191-event tool call, over six runs with
+  an independent A/A within 3%. On a more loaded machine (load 7–106), one
   streamed tool call read through `readStructured` used 7–20% less median
   main-thread CPU across the OpenAI Responses, Chat Completions, Anthropic,
   Vercel AI, and Gemini adapters, and 17% less through a `defineAdapter`
