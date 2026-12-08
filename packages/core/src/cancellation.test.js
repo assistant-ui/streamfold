@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { getEventListeners } from "node:events";
 import test from "node:test";
 import { defineAdapter, IncrementalJsonScanner, readStructured } from "./index.js";
+import { openAIChatCompletions } from "./openai.js";
 import { vercelAI } from "./vercel-ai.js";
 
 const adapter = defineAdapter((event) => event);
@@ -278,3 +279,29 @@ test("same-turn abort prevents the deferred upstream pull", async () => {
     assert.equal(closes, 1);
   }
 });
+
+for (const [name, options] of [
+  ["an integration", { integration: openAIChatCompletions }],
+  ["a custom adapter", { adapter: defineAdapter(() => []) }],
+]) {
+  test(`abort from a diagnostic in the final finish rejects ${name} read`, async () => {
+    // A text-only stream reports NO_TOOL_EVENTS from finish(), after the last
+    // event, when no update is left to check the signal against.
+    const textOnly = [
+      { choices: [{ index: 0, delta: { content: "hi" }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+    ];
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    await assert.rejects(
+      collect(readStructured(textOnly, {
+        ...options,
+        signal: controller.signal,
+        onDiagnostic(diagnostic) {
+          if (diagnostic.code === "NO_TOOL_EVENTS") controller.abort(reason);
+        },
+      })),
+      (error) => error === reason,
+    );
+  });
+}

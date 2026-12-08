@@ -624,8 +624,9 @@ finalization, and managed reader disposal, including cancellation and early
 return. Successful manual integrations still retain their completion history.
 With fine-grained tool streaming (`eager_input_streaming: true`), the API
 doesn't validate tool input, so a block can close with cut-off or invalid
-JSON. The read then fails with `INCOMPLETE_JSON` or `INVALID_JSON` and the
-call's `id`, and other calls in the message don't complete. The error doesn't
+JSON. The read then fails with a `SyntaxError` that has the call's `id`, such
+as `INCOMPLETE_JSON`, `INVALID_JSON`, or `TRAILING_DATA`, and other calls in
+the message don't complete. The error doesn't
 carry the raw text; [examples/README.md](examples/README.md#anthropic-fine-grained-tool-streaming)
 shows how to keep it.
 
@@ -1004,6 +1005,13 @@ Use a separate pool per response/session. Managed `readStructured` consumption
 clears adapter call indexes and completion-deduplication records on every exit,
 including early return, cancellation, errors, and normal EOF. Standalone
 adapters retain their documented `finish()` completion history.
+
+To cancel one call, call `pool.abort(id)` on the pool you gave the adapter.
+The adapter drops that call's remaining deltas and its completion event, so
+nothing more is emitted for it, and the other calls keep streaming. A later
+start event with the same ID begins a new call. Calling `pool.finish(id)`
+yourself ends a call the same way. Through 0.1.22, the cancelled call's next
+delta failed the read with `UNKNOWN_STREAM` and aborted every other call.
 
 The OpenAI Responses adapter uses the final `arguments` from
 `response.function_call_arguments.done` or `response.mcp_call_arguments.done`,
@@ -1415,6 +1423,12 @@ IDs and original error messages; redact sensitive application identifiers in
 your logger. Callback exceptions and rejected callback promises are ignored so
 logging cannot break parsing. Callback promises are not awaited and cannot delay
 parsing or cleanup.
+
+A built-in integration's callback can push into the stream it reports on, for
+example to feed a replacement event. The nested call returns its own updates,
+and the outer `pushAll` still returns the updates for its event. If the nested
+call fails the stream, the outer call throws that same error, and later calls
+do too.
 
 Custom factories accept the same callback in their options:
 `weatherAdapter({ snapshots: "immutable", onDiagnostic })`. Custom diagnostics

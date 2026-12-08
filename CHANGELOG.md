@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+- Fix `pool.abort(id)` failing the whole read when it cancels one call of a
+  built-in adapter. MIGRATION.md documents it as the way to cancel a call, but
+  the call's next delta threw `UNKNOWN_STREAM` from the adapter, which then
+  aborted every other call. Adapters that start a call on its first delta,
+  such as OpenAI Responses and Mistral, restarted it mid-document instead, and
+  a completion that carries the final input completed it anyway. The adapter
+  now drops a cancelled call's remaining deltas and its completion, and the
+  other calls finish. A new start event with the same ID still begins a new
+  call, so retries that reuse an ID keep working.
+- Fix `pushAll()` returning `undefined` when an `onDiagnostic` callback pushes
+  into the same built-in integration stream. The nested call replaced the
+  stream's shared update batch and cleared it on return, so the outer event's
+  updates were lost, and `readStructured` then threw an uncoded
+  `TypeError: updates is not iterable`. Each call now keeps its own batch and
+  restores the outer event type for later diagnostics. A nested call that fails
+  the stream now fails the outer call with the same error, instead of letting
+  it go on with a failed stream.
+- Fix `readStructured` resolving normally when its signal is aborted during the
+  final `finish()`, for example by an `onDiagnostic` that aborts on
+  `NO_TOOL_EVENTS` for a text-only stream. The signal was only checked before
+  each yielded update, and a finish with nothing left to yield had none. The
+  read now rejects with `signal.reason`, as API.md documents.
+- Fix the Anthropic fine-grained tool streaming recovery example. It caught
+  only `INVALID_JSON` and `INCOMPLETE_JSON`, so input such as `{"a":1}}`
+  (`TRAILING_DATA`), `{"a":1]` (`MISMATCHED_CLOSING`), a leading `}`
+  (`UNEXPECTED_TOKEN`) or whitespace (`EMPTY_INPUT`) was rethrown and the raw
+  text was never sent back. Every one of these is a `SyntaxError` with the
+  call's `id`, and the example now checks for that. It also says how to tell
+  a `max_tokens` cut-off from a body that stopped mid-call, which fails the
+  same way at EOF with no `error.eventType`. No library code changed.
 - Fix the custom adapter example in MIGRATION.md failing on the first event
   that isn't a tool event. Its mapper had no `default` case, so a text or ping
   event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An

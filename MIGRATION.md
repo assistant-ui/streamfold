@@ -174,8 +174,11 @@ public events, final validation, tool execution, error handling, and UI state
 contract unchanged. The parser belongs in the stream reader or runtime, not in
 a React component.
 
-For explicit cancellation, create the adapter with a shared pool and call
-`pool.abort(toolCallId)`. An adapter error aborts every active call.
+To cancel one call, create the adapter with your own pool and call
+`pool.abort(toolCallId)`. The adapter ignores that call's later `text-delta`
+and `tool-call-args-text-finish` events, and the other calls continue. Through
+0.1.22, the next delta failed the read instead. An adapter error aborts every
+active call.
 
 The `streamfold/assistant-ui` adapter itself depends only on the event shape
 above and loads no assistant-stream or assistant-ui runtime code.
