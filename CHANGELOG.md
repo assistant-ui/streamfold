@@ -67,6 +67,13 @@
   event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
   adapter mapper must return an array"). The example now returns `[]` for
   other events, as the API.md example does.
+- Add new object keys and array items to live and immutable snapshots by
+  assignment instead of `Object.defineProperty`, so no property descriptor is
+  built for each one. Streaming 16 KB of records in 256-character chunks took
+  13–20% less median time in both modes (Node 24, Apple M1). A key found
+  anywhere on the prototype chain, such as `__proto__`, `constructor`,
+  `toString`, or one added to `Object.prototype`, is still defined, so it stays
+  an own data property and never runs an inherited setter. No API changes.
 - Speed up pushes of short deltas, such as 2–8 character model tokens. Each
   push created a `DataView` and a `Uint8Array` over Wasm memory, encoded the
   chunk with `TextEncoder`, and called into Wasm twice for `bytesSeen`. The
