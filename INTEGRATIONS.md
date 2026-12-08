@@ -22,15 +22,15 @@ them. SDKs remain application dependencies.
 
 | Event source | Import | SDK tested | Evidence |
 | --- | --- | --- | --- |
-| assistant-stream chunks | `streamfold/assistant-ui` | `assistant-stream` 0.3.54 | Partial-value and field-state conformance; event/lifecycle fixtures; production demo |
-| Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.166 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, skipped text-encoded inputs (also through `DefaultChatTransport`), and failure tests |
+| assistant-stream chunks | `streamfold/assistant-ui` | `assistant-stream` 0.3.59 | Partial-value and field-state conformance; event/lifecycle fixtures; production demo |
+| Vercel AI SDK `fullStream` and UI messages | `streamfold/vercel-ai` | `ai` 7.0.186 | Real `streamText`/UI conversion with a mocked model; transformed final inputs, no-argument tools, skipped text-encoded inputs (also through `DefaultChatTransport`), and failure tests |
 | Mistral `chat.stream` | `streamfold/mistral` (`mistralChat`, since 0.1.22) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder, interleaved IDs, whole argument objects, truncation, stalled reader cancellation |
 | Mistral Conversations `startStream`, `appendStream`, `restartStream` | `streamfold/mistral` (`mistralConversations`, since 0.1.22) | `@mistralai/mistralai` 3.4.0 | Real SSE decoder for all three methods, interleaved parallel calls, the SDK's `UNKNOWN` fallback, error events, EOF before `conversation.response.done`, stalled reader cancellation, SDK types |
-| OpenAI Responses | `streamfold/openai` (`openAI`) | `openai` 7.47.0 | Real SDK SSE decoder with synthetic responses, remote MCP calls, failures, and incomplete endings |
-| OpenAI Chat Completions | `streamfold/openai` (`openAIChatCompletions`, since 0.1.20) | `openai` 7.47.0 | 21 focused protocol/SDK tests, 8 packed-package SDK tests, Chrome smoke |
+| OpenAI Responses | `streamfold/openai` (`openAI`) | `openai` 7.71.0 | Real SDK SSE decoder with synthetic responses, remote MCP calls, failures, and incomplete endings |
+| OpenAI Chat Completions | `streamfold/openai` (`openAIChatCompletions`, since 0.1.20) | `openai` 7.71.0 | 48 protocol tests, 20 SDK tests (also against a packed candidate), Chrome smoke |
 | Hugging Face `chatCompletionStream` | `streamfold/openai` (`openAIChatCompletions`; `id: null` continuation chunks need 0.1.22 or newer, #234) | `@huggingface/inference` 4.13.33 source read, not installed or run | Chat Completions handler tests for `id: null` and `id: ""` continuation chunks; no Hugging Face SDK, router, or provider test |
-| OpenAI Agents Runner | `streamfold/openai-agents` (`openAIAgents`, since 0.1.22) | `@openai/agents` 0.22.0, `openai` 7.47.0 | Offline Runner and HTTP SSE decoders, handoff across turns, failure, cancellation and final output |
-| OpenRouter chat | `streamfold/openrouter` (`openRouter`, since 0.1.22) | `@openrouter/sdk` 1.5.137 (pinned), 1.5.141 (separate fixture run) | Native `chat.send` SSE decoder, interleaved calls, error chunks, length truncation, pending-read cancellation |
+| OpenAI Agents Runner | `streamfold/openai-agents` (`openAIAgents`, since 0.1.22) | `@openai/agents` 0.22.0, `openai` 7.71.0 | Offline Runner and HTTP SSE decoders, handoff across turns, failure, cancellation and final output |
+| OpenRouter chat | `streamfold/openrouter` (`openRouter`, since 0.1.22) | `@openrouter/sdk` 1.5.151 (pinned), 1.5.141 (separate fixture run) | Native `chat.send` SSE decoder, interleaved calls, error chunks, length truncation, pending-read cancellation |
 | Anthropic Messages and beta Messages | `streamfold/anthropic` | `@anthropic-ai/sdk` 1.14.0 | Real SDK stream decoding, initial inputs, JSON deltas, server tools, beta MCP tool inputs, and `toolRunner` turns |
 | Cohere v2 Chat | `streamfold/cohere` | `cohere-ai` 8.3.1 | Real SDK SSE decoder, camelCase conversion, interleaved calls, no-argument calls, terminal failures |
 | Amazon Bedrock ConverseStream | `streamfold/bedrock` | `@aws-sdk/client-bedrock-runtime` 3.1161.0 | Real SDK event-stream serialization/deserialization through an injected request handler, including tool blocks without input deltas |
@@ -182,7 +182,7 @@ No Hugging Face SDK, router, or provider was run.
 Mastra agents work through [`examples/mastra.mjs`](examples/mastra.mjs),
 checked on 2026-11-29 with `@mastra/core` 1.86.0 and `@mastra/ai-sdk` 1.12.1.
 Neither package peers on `ai`; `@mastra/core` reaches it through `chat`'s
-optional `ai` peer (`^6.0.182 || ^7.0.0`), which the pinned `ai` 7.0.166
+optional `ai` peer (`^6.0.182 || ^7.0.0`), which the pinned `ai` 7.0.186
 satisfies. An agent's native `fullStream` yields no tool input to
 `streamfold/vercel-ai`; the example converts it with `toAISdkStream(output,
 { from: "agent" })` and reads the UI message chunks with `vercelAI`. It
@@ -210,7 +210,7 @@ incremental string parsing.
 
 ## OpenAI-compatible tool calls without an index
 
-Checked on 2026-12-01 with offline fixtures through `openai` 7.47.0's
+Checked on 2026-12-08 with offline fixtures through `openai` 7.71.0's
 `chat.completions.create({ stream: true })` decoder. No server was called, and
 no fixture is a recorded response; each one names its source. Streamfold 0.1.22
 and newer read these shapes; 0.1.21 and earlier do not. The
@@ -226,10 +226,10 @@ and newer read these shapes; 0.1.21 and earlier do not. The
 
 Each SDK decoder handles a missing `index` differently:
 
-- `openai` 7.47.0's `create({ stream: true })` passes chunks through unchanged.
+- `openai` 7.71.0's `create({ stream: true })` passes chunks through unchanged.
   Its `chat.completions.stream()` helper throws `invalid tool call index:
   undefined`, so pass the `create` stream to `openAIChatCompletions`.
-- `@openrouter/sdk` 1.5.137 requires `index` and throws a `ZodError`.
+- `@openrouter/sdk` 1.5.151 requires `index` and throws a `ZodError`.
 - `@mistralai/mistralai` 3.4.0 fills a missing `index` with 0, like LiteLLM.
 - `@openai/agents` 0.22.0 keys calls by `index` in its own accumulator. Given two
   calls without one, its Runner returns a single call under the first ID with
@@ -293,7 +293,7 @@ server was called. Snippets are in
 
 Read these with `openAIChatCompletions` from `streamfold/openai`. Servers are
 reached through the `openai` SDK with a `baseURL`, and each fixture runs through
-`openai` 7.47.0's real decoder. Rows marked **0.1.22** need Streamfold 0.1.22 or
+`openai` 7.71.0's real decoder. Rows marked **0.1.22** need Streamfold 0.1.22 or
 newer; 0.1.21 and earlier fail with `INTEGRATION_ERROR` ("tool id changed" or
 "tool type changed") or `INVALID_CHUNK`.
 
@@ -301,7 +301,7 @@ newer; 0.1.21 and earlier fail with `INTEGRATION_ERROR` ("tool id changed" or
 | --- | --- | --- |
 | Groq (`groq-sdk`) | `x_groq` metadata on chunks | Works |
 | Together (`together-ai`) | id, type, and name repeated on every chunk | Works |
-| Cerebras (`@cerebras/cerebras_cloud_sdk`) | Tool calls that carry `index` | Works |
+| Cerebras (`@cerebras/cerebras_cloud_sdk`) | Tool calls that carry `index` | Works. Through 0.1.22, TypeScript rejects the SDK's chunk type, whose `choices`, `delta`, and tool `index` are optional and nullable |
 | Writer (`writer-sdk`, `client.chat.chat`) | Writer fields such as `graph_data` in the delta | Works |
 | vLLM `qwen3_coder`, `qwen3_xml`, `granite`, `mistral`, `kimi_k2`, `llama3_json`, `hermes`, `deepseek_v3`, gpt-oss (`openai`) | Name first, then arguments. `llama3_json` puts the whole arguments in the finish chunk; `hermes` and `deepseek_v3` can send the name and the first arguments as two entries in one chunk | Works |
 | vLLM with `tool_choice: "required"` or a named tool | `name: null` continuations; a named tool finishes with `stop` | Works |
@@ -408,7 +408,7 @@ Pydantic AI's `VercelAIAdapter` (2.77.0) writes the AI SDK UI message stream,
 so read its chunks with `vercelAI`. A call completes at `tool-input-available`,
 which Pydantic AI sends after it validates the arguments. An `error` frame
 fails the read, and so does the `tool-input-error` it sends for invalid
-arguments with `sdk_version` 6 or 7. The fixture runs through `ai` 7.0.166's
+arguments with `sdk_version` 6 or 7. The fixture runs through `ai` 7.0.186's
 `DefaultChatTransport`, which parses and validates each frame; Pydantic AI
 itself wasn't run.
 
@@ -428,7 +428,7 @@ callback directly; node-llama-cpp wasn't installed.
 
 `DefaultChatTransport` responses work with `vercelAI` as it is.
 [`examples/vercel-ai-chat-transport.mjs`](examples/vercel-ai-chat-transport.mjs)
-shows how, checked on 2026-12-01 with `ai` 7.0.166. `useChat` from `@ai-sdk/react` creates
+shows how, checked on 2026-12-08 with `ai` 7.0.186. `useChat` from `@ai-sdk/react` creates
 a `Chat`, which extends `AbstractChat` from `ai` (read in `@ai-sdk/react`
 4.0.192's source, not installed). `AbstractChat` passes the
 `ReadableStream<UIMessageChunk>` from `transport.sendMessages()`, or
@@ -494,8 +494,8 @@ examples require Streamfold 0.1.20 or newer; they are absent from 0.1.19.
 
 | Example | Evidence | Version boundary |
 | --- | --- | --- |
-| [Chat Completions](examples/openai-chat-completions.mjs) | Real OpenAI 7.47.0 SDK decoder, interleaved tools, immutable previews, cancellation and failures | Uses `openAIChatCompletions` from `streamfold/openai`, since 0.1.20 |
-| [Ollama/Groq](examples/openai-compatible.mjs) | 11 fixture/CLI tests also pass against a packed candidate using OpenAI 7.47.0; no live providers | Requires 0.1.20; one shared parser and explicit endpoint configuration |
+| [Chat Completions](examples/openai-chat-completions.mjs) | Real OpenAI 7.71.0 SDK decoder, interleaved tools, immutable previews, cancellation and failures | Uses `openAIChatCompletions` from `streamfold/openai`, since 0.1.20 |
+| [Ollama/Groq](examples/openai-compatible.mjs) | 15 fixture/CLI tests also pass against a packed candidate using OpenAI 7.71.0; no live providers | Requires 0.1.20; one shared parser and explicit endpoint configuration |
 | [OpenAI Responses](examples/openai.mjs) | 9 example tests, including real SDK/local HTTP and cancellation | Uses the existing Responses adapter |
 | [Assistant-ui demo](examples/assistant-ui-demo) | 24 unit tests, production build, 7 browser tests | Published-release pin is recorded in its manifest and lockfile |
 
