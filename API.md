@@ -1007,17 +1007,28 @@ including early return, cancellation, errors, and normal EOF. Standalone
 adapters retain their documented `finish()` completion history.
 
 To cancel one call, call `pool.abort(id)` on the pool you gave the adapter.
-The adapter drops that call's remaining deltas and its completion event, so
+The adapter drops that call's remaining deltas and its completion events, so
 nothing more is emitted for it, and the other calls keep streaming. A later
-start event with the same ID begins a new call. Calling `pool.finish(id)`
-yourself ends a call the same way. Through 0.1.22, the cancelled call's next
-delta failed the read with `UNKNOWN_STREAM` and aborted every other call.
+start event with the same ID begins a new call. With the Vercel AI adapter, so
+does a completion for the ID after a later `start-step`, which a Mastra retry
+can send without a start. Calling `pool.finish(id)` yourself ends a call the
+same way. Through 0.1.22, the cancelled call's next delta failed the read,
+usually with `UNKNOWN_STREAM`, and aborted every other call.
+
+Cancelling still fails the whole read in two cases. A Chat Completions stream
+that reuses a tool index for the next call, as LiteLLM does, or sends no index,
+as Gemini's OpenAI-compatible endpoint does, needs the cancelled call's
+complete arguments to tell where the next call starts. A Gemini call cancelled
+in a hop that cuts it off is resumed by the next hop's `step.start` as a new
+call, whose argument text then starts mid-document.
 
 The OpenAI Responses adapter uses the final `arguments` from
 `response.function_call_arguments.done` or `response.mcp_call_arguments.done`,
 including when earlier deltas are missing or incomplete. Repeated completions
 for an inactive call ID are ignored; an explicit new start allows that ID to be
-reused.
+reused. A delta for a call that already completed fails the read with
+`UNKNOWN_STREAM` instead of starting the call again, as it does in the Vercel
+AI adapter.
 
 The Vercel adapter accepts both `streamText(...).fullStream` and
 `toUIMessageStream()`. Within SDK step boundaries (`start-step` / `finish-step`),

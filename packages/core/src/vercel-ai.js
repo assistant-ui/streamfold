@@ -48,6 +48,9 @@ export const vercelAI = (pool = createStructuredStreamPool(), options) => {
       }
       if (event.type === "start-step") {
         inStep = true;
+        // Mastra retries a failed step's call with the same ID, sometimes as
+        // only `tool-input-available`.
+        calls.forgetClosed();
         return undefined;
       }
       if (event.type === "finish-step" || event.type === "finish") {
