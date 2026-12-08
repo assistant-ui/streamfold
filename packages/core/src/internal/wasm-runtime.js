@@ -89,8 +89,25 @@ const getRuntime = () => {
   runtime = {
     wasm: new WebAssembly.Instance(module, {}).exports,
     trap: undefined,
+    bytes: undefined,
+    view: undefined,
   };
   return runtime;
+};
+
+// Returns `target` with a Uint8Array and a DataView over all of its Wasm
+// memory. They are kept between calls because creating them, and even reading
+// `memory.buffer`, costs more than copying a short chunk. Growing the memory
+// detaches the old buffer, and a view over a detached buffer has a byteLength
+// of 0 (the memory itself is never empty), so call this again after any Wasm
+// call that can allocate.
+const memoryOf = (target) => {
+  if (target.bytes === undefined || target.bytes.byteLength === 0) {
+    const { buffer } = target.wasm.memory;
+    target.bytes = new Uint8Array(buffer);
+    target.view = new DataView(buffer);
+  }
+  return target;
 };
 
 const wasmTrapError = (trap, message) =>
@@ -209,11 +226,10 @@ const parserError = (
   );
 
 const readState = (parser, encoded) => {
-  const { wasm, handle } = parser;
   const error = encoded >>> ERROR_SHIFT;
   if (error !== 0) throw parserError(parser, error);
   return {
-    bytesSeen: wasm.streamfold_parser_bytes_seen(handle) >>> 0,
+    bytesSeen: parser.bytesSeen,
     depth: encoded & DEPTH_MASK,
     complete: (encoded & COMPLETE_FLAG) !== 0,
     inString: (encoded & IN_STRING_FLAG) !== 0,
@@ -336,8 +352,8 @@ const setOwn = (target, key, value) => {
 // whole value instead. The patches are still read in order, so duplicate keys
 // and string appends resolve exactly as the live and immutable appliers would.
 // `containers` carries the open containers from one patch batch to the next.
-const readDocument = (parser, view, cursor, length, containers) => {
-  while (cursor.offset < length) {
+const readDocument = (parser, view, cursor, end, containers) => {
+  while (cursor.offset < end) {
     const operation = view.getUint8(cursor.offset++);
     const path = readPath(parser, view, cursor);
     const depth = path.length;
@@ -397,28 +413,30 @@ const readBatch = (parser, complete, read) => {
   const { wasm, handle } = parser;
   const length = wasm.streamfold_parser_output_len(handle) >>> 0;
   if (length === 0) return read;
-  const pointer = wasm.streamfold_parser_output(handle) >>> 0;
-  const view = new DataView(wasm.memory.buffer, pointer, length);
-  const cursor = { offset: 0 };
+  const start = wasm.streamfold_parser_output(handle) >>> 0;
+  const end = start + length;
+  // The view covers all of Wasm memory, so cursor offsets are addresses.
+  const { view } = memoryOf(parser.runtime);
+  const cursor = { offset: start };
   if (read.containers !== undefined) {
-    readDocument(parser, view, cursor, length, read.containers);
+    readDocument(parser, view, cursor, end, read.containers);
     return read;
   }
-  const first = view.getUint8(0);
+  const first = view.getUint8(start);
   // An empty path is encoded as two zero lengths after the operation byte.
   if (
     complete &&
     read.patches.length === 0 &&
     (first === PATCH_SET_OBJECT || first === PATCH_SET_ARRAY) &&
-    view.getUint16(3, true) === 0
+    view.getUint16(start + 3, true) === 0
   ) {
     read.containers = [];
-    readDocument(parser, view, cursor, length, read.containers);
+    readDocument(parser, view, cursor, end, read.containers);
     return read;
   }
   const { patches } = read;
 
-  while (cursor.offset < length) {
+  while (cursor.offset < end) {
     const operation = view.getUint8(cursor.offset++);
     const path = changePath(readPath(parser, view, cursor), parser.pathNodes);
     if (operation === PATCH_SET_OBJECT) {
@@ -472,26 +490,40 @@ export const createWasmParser = ({ maxBytes, maxDepth }) => {
     maxBytes,
     maxDepth,
     pendingHighSurrogate: "",
+    // Rust's count, kept here so a push does not ask for it; see pushChunk.
+    bytesSeen: 0,
     lastPath: [],
     pathNodes: [],
   };
 };
 
+// Short ASCII chunks, such as most model deltas, are copied one code unit per
+// byte: TextEncoder costs more per call than that copy. ASCII has no surrogates.
+const ASCII_COPY_MAX_UNITS = 64;
+
+const isShortAscii = (chunk) => {
+  if (chunk.length > ASCII_COPY_MAX_UNITS) return false;
+  for (let index = 0; index < chunk.length; index++) {
+    if (chunk.charCodeAt(index) > 0x7f) return false;
+  }
+  return true;
+};
+
 const pushChunk = (parser, chunk) => {
   if (chunk.length === 0) return { state: readParser(parser), changes: [] };
 
+  const ascii = isShortAscii(chunk);
   // In Unicode mode this range matches lone surrogate code units, not valid
   // pairs. TextEncoder would silently replace them with U+FFFD, while the
   // pool's final JSON.parse would preserve them, producing different values.
   // A trailing high surrogate is buffered by pushWasmParser before this check.
-  if (/[\uD800-\uDFFF]/u.test(chunk)) {
+  if (!ascii && /[\uD800-\uDFFF]/u.test(chunk)) {
     throw streamError(
       new TypeError("Unpaired UTF-16 surrogate; use a JSON Unicode escape"),
       "INVALID_CHUNK",
     );
   }
-  const { wasm, handle } = parser;
-  const bytesSeen = wasm.streamfold_parser_bytes_seen(handle) >>> 0;
+  const { wasm, handle, runtime: target, bytesSeen } = parser;
   const remaining = parser.maxBytes - bytesSeen;
   if (chunk.length > remaining) throw parserError(parser, 7, bytesSeen);
   // UTF-8 takes one to three bytes per UTF-16 code unit. Reserving the lower
@@ -500,16 +532,24 @@ const pushChunk = (parser, chunk) => {
   // Pointers above 2 GiB come back from Wasm as negative numbers.
   let pointer = wasm.streamfold_parser_input(handle, chunk.length) >>> 0;
   if (pointer === 0) throw parserError(parser, OUT_OF_MEMORY, bytesSeen);
-  let { read, written } = encoder.encodeInto(
-    chunk, new Uint8Array(wasm.memory.buffer, pointer, chunk.length),
-  );
+  let read = chunk.length;
+  let written = chunk.length;
+  if (ascii) {
+    const { bytes } = memoryOf(target);
+    for (let index = 0; index < chunk.length; index++) {
+      bytes[pointer + index] = chunk.charCodeAt(index);
+    }
+  } else {
+    ({ read, written } = encoder.encodeInto(
+      chunk, memoryOf(target).bytes.subarray(pointer, pointer + chunk.length),
+    ));
+  }
   if (read < chunk.length) {
     const capacity = Math.min(written + (chunk.length - read) * 3, remaining);
     pointer = wasm.streamfold_parser_input(handle, capacity) >>> 0;
     if (pointer === 0) throw parserError(parser, OUT_OF_MEMORY, bytesSeen);
-    const rest = encoder.encodeInto(chunk.slice(read), new Uint8Array(
-      wasm.memory.buffer, pointer + written, capacity - written,
-    ));
+    const rest = encoder.encodeInto(chunk.slice(read), memoryOf(target).bytes
+      .subarray(pointer + written, pointer + capacity));
     if (rest.read !== chunk.length - read) {
       throw parserError(parser, 7, bytesSeen);
     }
@@ -526,6 +566,9 @@ const pushChunk = (parser, chunk) => {
     readBatch(parser, complete, batches);
     encoded = wasm.streamfold_parser_resume(handle);
   }
+  // A successful push counts every byte it was given, and a failed one fails
+  // the stream, so this stays equal to streamfold_parser_bytes_seen.
+  if ((encoded >>> ERROR_SHIFT) === 0) parser.bytesSeen = bytesSeen + written;
   const state = readState(parser, encoded);
   const changes = patchesOf(readBatch(parser, complete, batches));
   releasePatches(parser, encoded);

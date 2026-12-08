@@ -101,12 +101,16 @@ export const createIntegration = (
   assertArguments(pool, adapter, options);
   const completed = [];
   const completedIds = new Set();
-  // Calls this stream started and hasn't completed. One that has left the pool
-  // was ended outside the adapter, usually by `pool.abort(id)` cancelling it.
-  // Its remaining deltas and its completion are dropped, so cancelling one call
-  // doesn't fail the others. A new start for the ID begins a new call.
-  const startedIds = new Set();
-  const isDetached = (id) => !pool.has(id) && startedIds.has(id);
+  // Calls this stream started in the current response, and whether it
+  // completed each one. A call that has left the pool is closed. If the adapter
+  // didn't complete it, it was ended outside the adapter, usually by
+  // `pool.abort(id)` cancelling it, and its remaining deltas and completions are
+  // dropped so cancelling one call doesn't fail the others. Only a new start
+  // for the ID begins a new call. A step boundary or the end of the response
+  // forgets the closed calls.
+  const startedIds = new Map();
+  const isClosed = (id) => !pool.has(id) && startedIds.has(id);
+  const isDetached = (id) => startedIds.get(id) === false && !pool.has(id);
   let failure;
   let batch;
   let eventType;
@@ -135,11 +139,7 @@ export const createIntegration = (
   };
 
   const complete = (id, finalChunk) => {
-    if (missingId(id)) return undefined;
-    if (isDetached(id)) {
-      startedIds.delete(id);
-      return undefined;
-    }
+    if (missingId(id) || isDetached(id)) return undefined;
     if (!pool.has(id) && completedIds.has(id)) return undefined;
     const finalText = finalChunk?.();
     if (!pool.has(id)) {
@@ -149,8 +149,8 @@ export const createIntegration = (
       }
       record("start", pool.start(id, finalText));
     }
-    startedIds.delete(id);
     const result = pool.finish(id, finalText);
+    startedIds.set(id, true);
     completed.push(result);
     completedIds.add(id);
     return record("complete", result);
@@ -159,13 +159,17 @@ export const createIntegration = (
     start(id, initialChunk) {
       if (missingId(id)) return undefined;
       const result = pool.start(id, initialChunk);
-      startedIds.add(id);
+      startedIds.set(id, false);
       return record("start", result);
     },
     push: (id, delta) =>
       missingId(id) || isDetached(id) ? undefined : record("update", pool.push(id, delta)),
     has: (id) => pool.has(id),
-    detached: isDetached,
+    closed: isClosed,
+    // A new step can retry a call an earlier step closed, even with no start.
+    forgetClosed() {
+      for (const id of startedIds.keys()) if (!pool.has(id)) startedIds.delete(id);
+    },
     complete,
     unmatched,
     // A recognized call the adapter cannot parse still counts as a tool event.
@@ -238,7 +242,7 @@ export const createIntegration = (
       try {
         finishActive?.(complete);
         for (const id of pool.activeIds) complete(id);
-        // Only calls cancelled outside the adapter are left; the response is over.
+        // Only closed calls are left; the response is over.
         startedIds.clear();
         if (receivedEvents && !matched && !reportedNoMatch) {
           reportedNoMatch = true;
@@ -296,10 +300,11 @@ export const createEmptyArguments = () => {
   };
 };
 
-// Starts the call on its first delta. A cancelled call's later deltas don't
-// start it again.
+// Starts the call on its first delta, but never a call that closed in this
+// response: a cancelled call's later deltas are dropped, and a delta after a
+// completion fails with `UNKNOWN_STREAM`, as a push without a start does.
 export const append = (operations, id, delta) => {
-  if (!operations.has(id) && !operations.detached(id) && operations.start(id) === undefined)
+  if (!operations.has(id) && !operations.closed(id) && operations.start(id) === undefined)
     return undefined;
   return operations.push(id, delta);
 };

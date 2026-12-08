@@ -43,6 +43,19 @@ test("the event adapter works without the optional assistant-stream peer", () =>
   }
 });
 
+test("a failed initialization can be retried without disabling first", () => {
+  run(`
+    import assert from 'node:assert/strict';
+    const saved=globalThis.FinalizationRegistry;
+    globalThis.FinalizationRegistry=undefined;
+    const {initializeAssistantStream,disableAssistantStream}=await import(${JSON.stringify(entry)});
+    assert.equal(await initializeAssistantStream(),false);
+    globalThis.FinalizationRegistry=saved;
+    assert.equal(await initializeAssistantStream(),true);
+    disableAssistantStream();
+  `);
+});
+
 for (const global of ["WebAssembly", "FinalizationRegistry"]) {
   test(`unavailable ${global} preserves native parsing and permits initialization retry`, () => {
     run(`

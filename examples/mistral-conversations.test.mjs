@@ -50,18 +50,28 @@ const streams = {
 };
 const decode = (body, method = "startStream") => streams[method](createClient(body));
 
-// A body that stays open, so the test can observe cancellation.
+// A body that stays open, so the test can observe cancellation. The SDK reads
+// one frame ahead of its consumer, so the body answers that read with
+// conversation.response.done. A reader that skips the failure takes that frame,
+// and its next read ends the body instead of waiting for bytes that never come.
 const openBody = (events) => {
-  const state = { cancelled: false, reason: undefined };
-  const body = new ReadableStream({
-    start(controller) {
-      controller.enqueue(new TextEncoder().encode(encode(events)));
+  const state = { cancelled: false, reason: undefined, reads: 0 };
+  const body = new ReadableStream(
+    {
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(encode(events)));
+      },
+      pull(controller) {
+        if (state.reads++ === 0) controller.enqueue(new TextEncoder().encode(encode([done])));
+        else controller.close();
+      },
+      cancel(reason) {
+        state.cancelled = true;
+        state.reason = reason;
+      },
     },
-    cancel(reason) {
-      state.cancelled = true;
-      state.reason = reason;
-    },
-  });
+    { highWaterMark: 0 },
+  );
   return { body, state };
 };
 
@@ -160,6 +170,7 @@ for (const failure of failures) {
         failure.check(error);
         return true;
       },
+      "the read went past the failure instead of rejecting",
     );
     assert.deepEqual(updates, ["start", "update"]);
     assert.equal(state.cancelled, true);

@@ -79,7 +79,10 @@ test("invalid next results reject and close once without replacing the read fail
           throw new Error("cleanup failure");
         };
         const updates = readStructured(source, { adapter, signal });
-        await assert.rejects(collect(updates), TypeError);
+        await assert.rejects(collect(updates), {
+          name: "TypeError",
+          message: /^Iterator `next\(\)` must return an object/,
+        });
         assert.equal(closes, 1);
         assert.equal((await updates.next()).done, true);
         if (signal) assert.equal(getEventListeners(signal, "abort").length, 0);

@@ -199,6 +199,22 @@ test("Anthropic MCP initial inputs retain byte/depth limits and clean up failure
   }
 });
 
+test("Anthropic legacy push returns the last completion when a held call was cancelled", () => {
+  const pool = createStructuredStreamPool();
+  const stream = anthropic(pool);
+  stream.push(start(0, "paris"));
+  stream.push(start(1, "rome"));
+  stream.push(delta(0, '{"city":"Paris"}'));
+  stream.push(delta(1, '{"city":"Rome"}'));
+  stream.push(stop(0));
+  stream.push(stop(1));
+  assert.equal(pool.abort("rome"), true);
+  const update = stream.push(movedOn);
+  assert.equal(update?.id, "paris");
+  assert.deepEqual(update.value, { city: "Paris" });
+  assert.equal(pool.size, 0);
+});
+
 test("Anthropic rejects a tool block start at an index whose block is still open", async () => {
   for (const type of ["tool_use", "server_tool_use", "mcp_tool_use"]) {
     for (const [before, after] of [

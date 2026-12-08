@@ -297,8 +297,25 @@ test("structured errors retain their native categories", () => {
   const scanner = createStructuredStream();
   scanner.dispose();
   assert.throws(() => scanner.push("{}"), { code: "STREAM_DISPOSED" });
-  for (const error of [null, {}, new SyntaxError(), "error"])
+  // Structured errors are Error instances; a plain object with the marker isn't one.
+  for (const error of [null, {}, new SyntaxError(), "error", { streamfold: true, code: "INTEGRATION_ERROR" }])
     assert.equal(isStructuredStreamError(error), false);
+});
+
+test("a non-Error thrown while reading an event still fails with a structured error", () => {
+  const pool = createStructuredStreamPool();
+  const stream = openAI(pool);
+  const event = {
+    get type() {
+      throw "socket reset";
+    },
+  };
+  assert.throws(
+    () => stream.pushAll(event),
+    (error) =>
+      error instanceof Error && isStructuredStreamError(error) && error.code === "INTEGRATION_ERROR",
+  );
+  assert.equal(pool.size, 0);
 });
 
 test("diagnostics explain unmatched tool events and no-match sessions only when opted in", () => {
@@ -471,4 +488,24 @@ test("missing IDs diagnose malformed tool events without opening anonymous calls
   assert.equal(diagnostics[0].code, "UNMATCHED_TOOL_EVENT");
   stream.finish();
   assert.equal(diagnostics[1].code, "NO_TOOL_EVENTS");
+});
+
+test("a null call id is diagnosed like a missing one", () => {
+  const pool = createStructuredStreamPool();
+  const diagnostics = [];
+  const stream = openAI(pool, {
+    onDiagnostic: (event) => diagnostics.push(event.code),
+  });
+  for (const event of [
+    { type: "response.output_item.added", item: { type: "function_call", id: null } },
+    { type: "response.function_call_arguments.delta", item_id: null, delta: '{"x":1}' },
+    { type: "response.function_call_arguments.done", item_id: null, arguments: '{"x":1}' },
+  ])
+    assert.deepEqual(stream.pushAll(event), []);
+  assert.equal(pool.size, 0);
+  assert.deepEqual(diagnostics, [
+    "UNMATCHED_TOOL_EVENT",
+    "UNMATCHED_TOOL_EVENT",
+    "UNMATCHED_TOOL_EVENT",
+  ]);
 });
