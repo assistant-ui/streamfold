@@ -301,7 +301,7 @@ newer; 0.1.21 and earlier fail with `INTEGRATION_ERROR` ("tool id changed" or
 | --- | --- | --- |
 | Groq (`groq-sdk`) | `x_groq` metadata on chunks | Works |
 | Together (`together-ai`) | id, type, and name repeated on every chunk | Works |
-| Cerebras (`@cerebras/cerebras_cloud_sdk`) | Tool calls that carry `index` | Works |
+| Cerebras (`@cerebras/cerebras_cloud_sdk`) | Tool calls that carry `index` | Works. Through 0.1.22, TypeScript rejects the SDK's chunk type, whose `choices`, `delta`, and tool `index` are optional and nullable |
 | Writer (`writer-sdk`, `client.chat.chat`) | Writer fields such as `graph_data` in the delta | Works |
 | vLLM `qwen3_coder`, `qwen3_xml`, `granite`, `mistral`, `kimi_k2`, `llama3_json`, `hermes`, `deepseek_v3`, gpt-oss (`openai`) | Name first, then arguments. `llama3_json` puts the whole arguments in the finish chunk; `hermes` and `deepseek_v3` can send the name and the first arguments as two entries in one chunk | Works |
 | vLLM with `tool_choice: "required"` or a named tool | `name: null` continuations; a named tool finishes with `stop` | Works |

@@ -107,6 +107,20 @@ that needed it throws `WASM_OUT_OF_MEMORY`; that stream stops, and every other
 stream continues. Lower `maxBytes` or `maxActiveStreams` to stay within the
 budget.
 
+The JavaScript heap holds the partial value and field states. `getFieldState`
+reports `"complete"` for a value the parser has finished and everything below
+it, and `"partial"` for the values it is still writing and paths it hasn't
+reached. Field states keep one entry per open container on the path being
+written, not one per value, and read an open object's finished keys from
+`partialValue`. In live mode, a key you remove from an open object therefore
+reads as `"partial"`, and a key you add reads as `"complete"`; array items
+don't depend on the value. On Node 24, a scanner fed 4 MiB of an array of
+zeros that never closes retains about 23 MiB of heap, close to the 20 MiB
+`JSON.parse` retains for the same array. Before, a field-state node per
+finished value retained 207 MiB, and a process limited to a 512 MiB heap
+aborted at about 8 MiB of input, inside the default `maxBytes`. Running out of
+JavaScript heap ends every stream in the process, not just one.
+
 Chunks contain Unicode text and are encoded as UTF-8. Valid surrogate pairs
 can span pushes; raw unpaired UTF-16 code units throw `INVALID_CHUNK` rather
 than being replaced with U+FFFD. Encode unpaired code units as JSON Unicode
@@ -719,6 +733,15 @@ function fails the stream. Deprecated `function_call` deltas are rejected;
 request function tools with `tools` instead. Streamfold parses JSON but does not
 validate the tool schema or execute the call.
 
+The `OpenAiChatCompletionsEvent` type matches these rules. It accepts `null`
+for `choices`, `delta`, `delta.tool_calls`, `error.message`, and a tool call's
+`index`, `id`, `type`, `function.name`, and `function.arguments`, and it lets
+`choices`, `delta`, and the tool `index` be omitted. A choice still needs a
+numeric `index`. SDK streams typed this way, such as `@cerebras/cerebras_cloud_sdk`'s,
+type-check with `openAIChatCompletions`. Through 0.1.22, the type required
+`choices`, `delta`, and the tool `index` and rejected `null` in these fields,
+although the runtime read them.
+
 The `openRouter` adapter from `streamfold/openrouter` (since 0.1.22) accepts the
 decoded stream from `await sdk.chat.send({ chatRequest: { ..., stream: true } })`.
 It reads `delta.toolCalls` and `finishReason` with the same choice and call
@@ -1007,17 +1030,28 @@ including early return, cancellation, errors, and normal EOF. Standalone
 adapters retain their documented `finish()` completion history.
 
 To cancel one call, call `pool.abort(id)` on the pool you gave the adapter.
-The adapter drops that call's remaining deltas and its completion event, so
+The adapter drops that call's remaining deltas and its completion events, so
 nothing more is emitted for it, and the other calls keep streaming. A later
-start event with the same ID begins a new call. Calling `pool.finish(id)`
-yourself ends a call the same way. Through 0.1.22, the cancelled call's next
-delta failed the read with `UNKNOWN_STREAM` and aborted every other call.
+start event with the same ID begins a new call. With the Vercel AI adapter, so
+does a completion for the ID after a later `start-step`, which a Mastra retry
+can send without a start. Calling `pool.finish(id)` yourself ends a call the
+same way. Through 0.1.22, the cancelled call's next delta failed the read,
+usually with `UNKNOWN_STREAM`, and aborted every other call.
+
+Cancelling still fails the whole read in two cases. A Chat Completions stream
+that reuses a tool index for the next call, as LiteLLM does, or sends no index,
+as Gemini's OpenAI-compatible endpoint does, needs the cancelled call's
+complete arguments to tell where the next call starts. A Gemini call cancelled
+in a hop that cuts it off is resumed by the next hop's `step.start` as a new
+call, whose argument text then starts mid-document.
 
 The OpenAI Responses adapter uses the final `arguments` from
 `response.function_call_arguments.done` or `response.mcp_call_arguments.done`,
 including when earlier deltas are missing or incomplete. Repeated completions
 for an inactive call ID are ignored; an explicit new start allows that ID to be
-reused.
+reused. A delta for a call that already completed fails the read with
+`UNKNOWN_STREAM` instead of starting the call again, as it does in the Vercel
+AI adapter.
 
 The Vercel adapter accepts both `streamText(...).fullStream` and
 `toUIMessageStream()`. Within SDK step boundaries (`start-step` / `finish-step`),
