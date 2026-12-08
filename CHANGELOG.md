@@ -67,6 +67,14 @@
   event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
   adapter mapper must return an array"). The example now returns `[]` for
   other events, as the API.md example does.
+- Speed up pushes of short deltas, such as 2–8 character model tokens. Each
+  push created a `DataView` and a `Uint8Array` over Wasm memory, encoded the
+  chunk with `TextEncoder`, and called into Wasm twice for `bytesSeen`. The
+  views are now kept until Wasm memory grows, chunks of up to 64 ASCII
+  characters are copied without `TextEncoder`, and `bytesSeen` is counted in
+  JavaScript. On Node 24 (Apple M1), a 16 KB tool call streamed in 2–8
+  character deltas takes 16–21% less time, and 256-character deltas are
+  unchanged. Values, patches, `bytesSeen` and errors are unchanged.
 - Name the SDK versions the integration tests run against: `openai` 7.71.0,
   `ai` 7.0.186, `@openrouter/sdk` 1.5.151, and `assistant-stream` 0.3.59. The
   docs still named the versions from before the development dependencies were
