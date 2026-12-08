@@ -5,12 +5,30 @@
 - Fix `pool.abort(id)` failing the whole read when it cancels one call of a
   built-in adapter. MIGRATION.md documents it as the way to cancel a call, but
   the call's next delta threw `UNKNOWN_STREAM` from the adapter, which then
-  aborted every other call. Adapters that start a call on its first delta,
-  such as OpenAI Responses and Mistral, restarted it mid-document instead, and
-  a completion that carries the final input completed it anyway. The adapter
-  now drops a cancelled call's remaining deltas and its completion, and the
-  other calls finish. A new start event with the same ID still begins a new
-  call, so retries that reuse an ID keep working.
+  aborted every other call. Adapters that start a call on its first delta
+  (OpenAI Responses, Mistral, and `langchain` for chunks without an index)
+  restarted it mid-document instead, and a completion that carries the final
+  input completed it anyway. The adapter now drops a cancelled call's
+  remaining deltas and its completion, and the other calls finish. That
+  includes a second completion event for the call, such as Vercel AI's
+  `tool-call` after `tool-input-end`, or `response.output_item.done` after an
+  OpenAI Responses MCP call's `.done`. A new start event with the same ID still
+  begins a new call, so retries that reuse an ID keep working. With the Vercel
+  AI adapter, so does a completion for that ID after a later `start-step`,
+  which a Mastra retry can send without a start. Cancelling still fails the
+  whole read in two cases: a Chat Completions stream that reuses a tool index
+  for the next call (LiteLLM) or sends no index, where the adapter needs the
+  cancelled call's complete arguments to tell where the next call starts, and
+  a Gemini call cancelled in a hop that cuts it off, which the next hop's
+  `step.start` resumes as a new call that starts mid-document.
+- Fix OpenAI Responses starting a call again when a delta for it arrives after
+  its `.done` event. The delta began a second call with the same ID, so
+  `finish()` could return two completions for one call and an app could run
+  the tool twice. The read now fails with `UNKNOWN_STREAM`, as it already did
+  for a delta after completion in the Vercel AI adapter. `openAIAgents` reads
+  Responses events the same way. A LangChain chunk that repeats a completed
+  call's ID no longer starts it again either, and its argument text fails the
+  same way.
 - Fix `pushAll()` returning `undefined` when an `onDiagnostic` callback pushes
   into the same built-in integration stream. The nested call replaced the
   stream's shared update batch and cleared it on return, so the outer event's
