@@ -19,6 +19,11 @@
   restores the outer event type for later diagnostics. A nested call that fails
   the stream now fails the outer call with the same error, instead of letting
   it go on with a failed stream.
+- Fix `readStructured` resolving normally when its signal is aborted during the
+  final `finish()`, for example by an `onDiagnostic` that aborts on
+  `NO_TOOL_EVENTS` for a text-only stream. The signal was only checked before
+  each yielded update, and a finish with nothing left to yield had none. The
+  read now rejects with `signal.reason`, as API.md documents.
 
 ## 0.1.22
 
