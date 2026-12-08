@@ -43,10 +43,13 @@ test("Gemini preserves complete initial arguments and legacy deltas at EOF", () 
     event_type: "step.delta", index: 2,
     delta: { type: "arguments", partial_arguments: '"Tokyo"}' },
   });
+  // A string "{}" is complete argument text, unlike the empty-object placeholder.
+  stream.pushAll(start(3, "legacy-empty", "{}"));
   assert.deepEqual(stream.finish().map(({ id, value }) => ({ id, value })), [
     { id: "empty", value: {} },
     { id: "object", value: { city: "Paris" } },
     { id: "legacy", value: { city: "Tokyo" } },
+    { id: "legacy-empty", value: {} },
   ]);
 });
 
@@ -366,6 +369,20 @@ test("Gemini doesn't route a later hop's deltas by an index from an earlier hop"
     assert.match(error.message, /function call write was cut off when its hop ended/);
     return true;
   });
+  assert.equal(pool.size, 0);
+});
+
+test("Gemini doesn't treat a call cancelled during its hop as cut off", () => {
+  const pool = createStructuredStreamPool();
+  const stream = gemini(pool);
+  stream.pushAll(created("hop-1"));
+  stream.pushAll(start(0, "write"));
+  stream.pushAll(delta(0, '{"body":"'));
+  assert.equal(pool.abort("write"), true);
+  assert.deepEqual(stream.pushAll(completed("hop-1", "requires_continuation", { continuation_token: "token-1" })), []);
+  assert.deepEqual(stream.pushAll(created("hop-2")), []);
+  assert.deepEqual(stream.pushAll(completed("hop-2", "completed")), []);
+  assert.deepEqual(stream.finish(), []);
   assert.equal(pool.size, 0);
 });
 

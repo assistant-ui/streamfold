@@ -12,6 +12,12 @@ const collect = async (source) => {
   for await (const update of source) result.push(update);
   return result;
 };
+const stillPending = Symbol("still pending");
+// Abort settles a read in microtasks, without waiting on the source. Racing the
+// event loop's next turn makes a read that never settles fail an assertion
+// instead of hanging until a timeout.
+const beforeNextTurn = (promise) =>
+  Promise.race([promise, new Promise((resolve) => setImmediate(resolve, stillPending))]);
 
 test("pre-aborted reads never create a session or acquire the source", async () => {
   const reason = new Error("cancelled");
@@ -21,6 +27,23 @@ test("pre-aborted reads never create a session or acquire the source", async () 
     adapter() { assert.fail("session created"); },
     signal: AbortSignal.abort(reason),
   })), (error) => error === reason);
+});
+
+test("an abort while the session is created never acquires the source", async () => {
+  for (const factory of ["adapter", "integration"]) {
+    const controller = new AbortController();
+    const reason = new Error("cancelled");
+    const create = factory === "adapter" ? adapter : vercelAI;
+    await assert.rejects(collect(readStructured({
+      [Symbol.asyncIterator]() { assert.fail("source acquired"); },
+    }, {
+      [factory](...args) {
+        controller.abort(reason);
+        return create(...args);
+      },
+      signal: controller.signal,
+    })), (error) => error === reason);
+  }
 });
 
 test("abort interrupts a stalled next and does not wait for return", { timeout: 1000 }, async (t) => {
@@ -43,7 +66,7 @@ test("abort interrupts a stalled next and does not wait for return", { timeout: 
   const pending = updates.next();
   await new Promise((resolve) => setImmediate(resolve));
   controller.abort(reason);
-  await assert.rejects(pending, (error) => error === reason);
+  await assert.rejects(beforeNextTurn(pending), (error) => error === reason);
   assert.equal(dispose.mock.callCount(), 1);
   assert.equal(closeCount, 1);
   rejectLate(new Error("late upstream failure"));
@@ -139,7 +162,7 @@ test("abort during early-return cleanup settles promptly", { timeout: 1000 }, as
     return() { controller.abort(); return new Promise(() => {}); },
   }, { adapter, signal: controller.signal });
   await updates.next();
-  await assert.rejects(updates.return(), { name: "AbortError" });
+  await assert.rejects(beforeNextTurn(updates.return()), { name: "AbortError" });
 });
 
 test("abort inside a mapper also releases parsers allocated by its remaining operations", async (t) => {
@@ -211,7 +234,7 @@ test("queued consumer reads close on abort and ignore a late source result", asy
   const waiting = Promise.allSettled([updates.next(), updates.next()]);
   await ready;
   controller.abort(reason);
-  assert.deepEqual(await waiting, [
+  assert.deepEqual(await beforeNextTurn(waiting), [
     { status: "rejected", reason },
     { status: "fulfilled", value: { done: true, value: undefined } },
   ]);

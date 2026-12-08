@@ -180,7 +180,8 @@ test("abort interrupts promised sync cleanup and observes its late rejection", a
   const closing = updates.return();
   await started.promise;
   controller.abort(reason);
-  await assert.rejects(closing, (error) => error === reason);
+  // Abort settles cleanup in microtasks; a still-pending close fails here rather than hanging.
+  await assert.rejects(Promise.race([closing, setImmediate("still pending")]), (error) => error === reason);
   cleanup.reject(new Error("late cleanup failure"));
   await setImmediate();
   assert.equal(closes, 1);

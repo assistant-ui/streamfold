@@ -31,6 +31,32 @@ test("LangChain keeps empty arguments separate from interleaved JSON and preserv
   }
 });
 
+test("LangChain finishes a client call when a server_tool_use block takes its index", () => {
+  const stream = langchain(createStructuredStreamPool());
+  stream.pushAll({ tool_call_chunks: [{ index: 0, id: "paris", args: '{"city":"Paris"}' }] });
+  const updates = stream.pushAll({
+    content: [{ type: "server_tool_use", index: 0, id: "srvtoolu_1", name: "web_search" }],
+    tool_call_chunks: [],
+  });
+  assert.deepEqual(updates.map(({ type, id, value }) => [type, id, value]), [
+    ["complete", "paris", { city: "Paris" }],
+  ]);
+  assert.deepEqual(stream.finish().map(({ id }) => id), ["paris"]);
+});
+
+test("LangChain ignores server tool input chunks without reporting them unmatched", () => {
+  const diagnostics = [];
+  const stream = langchain(createStructuredStreamPool(), {
+    onDiagnostic: (diagnostic) => diagnostics.push(diagnostic.code),
+  });
+  stream.pushAll({
+    content: [{ type: "server_tool_use", index: 1, id: "srvtoolu_1", name: "web_search" }],
+    tool_call_chunks: [],
+  });
+  assert.deepEqual(stream.pushAll({ content: [], tool_call_chunks: [{ index: 1, args: '{"query":"weather"}' }] }), []);
+  assert.deepEqual(diagnostics, []);
+});
+
 test("LangChain empty arguments complete with immutable value patches", () => {
   const stream = langchain(createStructuredStreamPool({ snapshots: "immutable" }));
   const initial = stream.pushAll({ tool_call_chunks: [{ id: "weather", args: " " }] })[0];
@@ -309,6 +335,18 @@ test("LangChain stream events complete a call with no argument text from its fin
     id: "paris",
     message: /without argument text or an `args` object/,
   });
+});
+
+test("LangChain stream events complete a streamed call from its text, not its finished args", () => {
+  const stream = langchainStreamEvents(createStructuredStreamPool());
+  const text = '{"city": "Paris", "days": 2}';
+  stream.pushAll(blockStart(0, "paris"));
+  stream.pushAll(slice(0, text));
+  const [completion] = stream.pushAll(blockFinish(0, "paris", { days: 2, city: "Paris" }));
+  assert.equal(completion.type, "complete");
+  assert.equal(completion.text, text);
+  assert.deepEqual(Object.keys(completion.value), ["city", "days"]);
+  assert.deepEqual(completion.changes, []);
 });
 
 test("LangChain stream events reject ambiguous tool blocks", () => {
