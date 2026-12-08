@@ -33,6 +33,14 @@
   cancelled call's complete arguments to tell where the next call starts, and
   a Gemini call cancelled in a hop that cuts it off, which the next hop's
   `step.start` resumes as a new call that starts mid-document.
+- Fix the Vercel AI adapter dropping a call in a later step that reuses the ID
+  of a call an earlier step completed and sends only its `tool-call` or
+  `tool-input-available`. A provider that reuses IDs across steps without
+  streaming the input, or a retry of a completed call, lost the new call with
+  no update and no diagnostic, as 0.1.22 did. After a `start-step`, that
+  completion now starts and completes a new call. A repeated completion in the
+  same step, or in a stream without step events, is still ignored, and a call
+  cancelled with `pool.abort(id)` stays closed until the next `start-step`.
 - Fix OpenAI Responses starting a call again when a delta for it arrives after
   its `.done` event. The delta began a second call with the same ID, so
   `finish()` could return two completions for one call and an app could run
