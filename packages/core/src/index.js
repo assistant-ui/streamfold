@@ -350,6 +350,12 @@ const setAtPath = (root, path, value, append = false) => {
         target[key] = value;
         return root;
       }
+    } else if (!(key in target)) {
+      // With no own or inherited property to run a setter or reject the write,
+      // assignment creates the same data property as defineProperty, without
+      // building a descriptor. `__proto__` and inherited keys are defined.
+      target[key] = value;
+      return root;
     }
     Object.defineProperty(target, key, {
       configurable: true,
