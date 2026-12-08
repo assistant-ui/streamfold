@@ -733,6 +733,15 @@ function fails the stream. Deprecated `function_call` deltas are rejected;
 request function tools with `tools` instead. Streamfold parses JSON but does not
 validate the tool schema or execute the call.
 
+The `OpenAiChatCompletionsEvent` type matches these rules. It accepts `null`
+for `choices`, `delta`, `delta.tool_calls`, `error.message`, and a tool call's
+`index`, `id`, `type`, `function.name`, and `function.arguments`, and it lets
+`choices`, `delta`, and the tool `index` be omitted. A choice still needs a
+numeric `index`. SDK streams typed this way, such as `@cerebras/cerebras_cloud_sdk`'s,
+type-check with `openAIChatCompletions`. Through 0.1.22, the type required
+`choices`, `delta`, and the tool `index` and rejected `null` in these fields,
+although the runtime read them.
+
 The `openRouter` adapter from `streamfold/openrouter` (since 0.1.22) accepts the
 decoded stream from `await sdk.chat.send({ chatRequest: { ..., stream: true } })`.
 It reads `delta.toolCalls` and `finishReason` with the same choice and call

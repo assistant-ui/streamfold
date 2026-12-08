@@ -67,6 +67,17 @@
   event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
   adapter mapper must return an array"). The example now returns `[]` for
   other events, as the API.md example does.
+- Fix `OpenAiChatCompletionsEvent` rejecting Chat Completions chunks that
+  `openAIChatCompletions` reads and API.md documents. The type required
+  `choices`, `delta`, and a tool call's `index`, and rejected `null` in those
+  and in `delta.tool_calls`, `error.message`, and a tool call's `id`, `type`,
+  `function.name`, and `function.arguments`. A `@cerebras/cerebras_cloud_sdk`
+  1.92.0 stream, whose types declare these fields optional and nullable,
+  failed to type-check when passed to `readStructured` with
+  `openAIChatCompletions`, as did typed chunks in the shapes SGLang, vLLM,
+  LM Studio, Fireworks, and Gemini's OpenAI-compatible endpoint send. The type
+  now accepts them. A choice still needs a numeric `index`, and Responses
+  events are still rejected. Runtime behavior is unchanged.
 
 ## 0.1.22
 
