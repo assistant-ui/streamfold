@@ -166,6 +166,34 @@ test("a pool whose push is replaced on the instance keeps the keys it returns", 
     assert.deepEqual(keysOf(update), ["type", ...state, "id"]);
 });
 
+// Tracing and instrumentation libraries wrap the method on the prototype
+// itself, so `pool.push` still equals `StructuredStreamPool.prototype.push`.
+test("a push wrapped on the prototype keeps the keys it returns", async (t) => {
+  const push = StructuredStreamPool.prototype.push;
+  t.after(() => {
+    StructuredStreamPool.prototype.push = push;
+  });
+  StructuredStreamPool.prototype.push = function (id, delta) {
+    return { ...push.call(this, id, delta), traceId: "trace" };
+  };
+  const traced = [...typed.update, "traceId"];
+
+  const pushed = pushEvents(openAI(createStructuredStreamPool())).filter(({ type }) => type === "update");
+  assert.equal(pushed.length, 2);
+  for (const update of pushed) {
+    assert.deepEqual(keysOf(update), traced);
+    assert.equal(update.traceId, "trace");
+  }
+
+  const read = [];
+  for await (const update of readStructured(openAIEvents([["call", ['{"city":', '"Paris"}']]]), {
+    integration: openAI,
+  }))
+    if (update.type === "update") read.push(update);
+  assert.equal(read.length, 2);
+  for (const update of read) assert.deepEqual(keysOf(update), traced);
+});
+
 test("a subclass that inherits push produces the native update", () => {
   class NamedPool extends StructuredStreamPool {}
   assert.deepEqual(
