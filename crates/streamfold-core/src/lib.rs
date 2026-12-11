@@ -40,6 +40,23 @@ pub enum StreamError {
     OutOfMemory { offset: usize },
 }
 
+impl StreamError {
+    /// The byte the error is reported at. `EmptyInput` has none and reports 0.
+    fn offset(&self) -> usize {
+        match *self {
+            Self::UnexpectedClosing { offset, .. }
+            | Self::MismatchedClosing { offset, .. }
+            | Self::TrailingData { offset }
+            | Self::Incomplete { offset }
+            | Self::InvalidJson { offset }
+            | Self::MaxBytesExceeded { offset, .. }
+            | Self::MaxDepthExceeded { offset, .. }
+            | Self::OutOfMemory { offset } => offset,
+            Self::EmptyInput => 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StreamState {
     pub bytes_seen: usize,
@@ -124,7 +141,14 @@ impl JsonStreamParser {
             }
 
             match byte {
-                b' ' | b'\n' | b'\r' | b'\t' => {}
+                b' ' | b'\n' | b'\r' | b'\t' => {
+                    // Whitespace ends a root primitive at this byte, not at the
+                    // end of the chunk, so whatever follows is trailing data
+                    // however the input is split.
+                    if self.primitive && self.stack.is_empty() {
+                        self.complete = true;
+                    }
+                }
                 b'"' => {
                     self.started = true;
                     self.in_string = true;
@@ -150,15 +174,6 @@ impl JsonStreamParser {
                     self.primitive = true;
                 }
             }
-        }
-
-        if self.started
-            && self.stack.is_empty()
-            && !self.in_string
-            && self.primitive
-            && chunk.last().is_some_and(|b| is_json_whitespace(*b))
-        {
-            self.complete = true;
         }
 
         Ok(self.state())
@@ -260,6 +275,30 @@ mod tests {
             incomplete.finish(),
             Err(StreamError::Incomplete { .. })
         ));
+    }
+
+    #[test]
+    fn ends_a_root_primitive_at_whitespace_however_the_input_is_split() {
+        for input in [b"1 }".as_slice(), b"1 ,", b"true\n]", b"-2.5\t:", b"x \""] {
+            for split in 0..=input.len() {
+                let mut parser = JsonStreamParser::new();
+                let result = parser
+                    .push(&input[..split])
+                    .and_then(|_| parser.push(&input[split..]));
+                assert_eq!(
+                    result,
+                    Err(StreamError::TrailingData {
+                        offset: input.len() - 1
+                    }),
+                    "{input:?} split at {split}"
+                );
+            }
+        }
+
+        let mut parser = JsonStreamParser::new();
+        assert!(!parser.push(b"42").unwrap().complete);
+        assert!(parser.push(b" ").unwrap().complete);
+        assert!(JsonStreamParser::new().push(b"42 \n").unwrap().complete);
     }
 
     #[test]
