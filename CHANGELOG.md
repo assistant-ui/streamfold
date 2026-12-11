@@ -17,8 +17,9 @@
   instead of spreading the parser state into each one, so pool pushes and
   `readStructured` spend less time per update. Updates keep the same keys in
   the same order in both snapshot modes. Typed updates from a pool from another
-  copy of the package, a subclass that overrides `push`, or the caller's own
-  pool still carry every key that pool's `push` returns.
+  copy of the package, a subclass that overrides `push`, the caller's own pool,
+  or a `push` wrapped on the pool or on `StructuredStreamPool.prototype`, such
+  as by tracing, still carry every key that `push` returns.
 - Add new object keys and array items to live and immutable snapshots by
   assignment instead of `Object.defineProperty`, so no property descriptor is
   built for each one. Streaming 16 KB of records in 256-character chunks took
@@ -76,6 +77,15 @@
   open container on the path being written: the same input retains about
   23 MiB and the read fails with `MAX_BYTES_EXCEEDED` at 16 MiB. Field states
   of values you don't edit are unchanged.
+- Fix a partial number just over 800 characters failing every stream with
+  `WASM_TRAP` when Wasm memory runs out, instead of failing its own stream with
+  `WASM_OUT_OF_MEMORY` as 0.1.22 documents. Past 800 characters, a partial
+  number's patch is rewritten as `0.<800 digits>e<exponent>`, which can be up
+  to 6 bytes longer than the prefix it replaces, but only the prefix's length
+  was reserved. The extra bytes grew the patch buffer with an allocation that
+  aborts on failure, so near the 4 GiB wasm32 limit the shared instance
+  trapped. The reservation now covers the longest rewritten patch. Values were
+  never wrong.
 - **Behavior change:** in live mode, `getFieldState` reads an open object's
   finished keys from `partialValue`, so after you edit that object, a key you
   removed reads as `"partial"` and a key you added reads as `"complete"`.
@@ -142,6 +152,14 @@
   complete arguments to tell where the next call starts, and a Gemini call
   cancelled in a hop that cuts it off, which the next hop's `step.start`
   resumes as a new call that starts mid-document.
+- Fix the Vercel AI adapter dropping a call in a later step that reuses the ID
+  of a call an earlier step completed and sends only its `tool-call` or
+  `tool-input-available`. A provider that reuses IDs across steps without
+  streaming the input, or a retry of a completed call, lost the new call with
+  no update and no diagnostic, as 0.1.22 did. After a `start-step`, that
+  completion now starts and completes a new call. A repeated completion in the
+  same step, or in a stream without step events, is still ignored, and a call
+  cancelled with `pool.abort(id)` stays closed until the next `start-step`.
 
 ## 0.1.22
 
