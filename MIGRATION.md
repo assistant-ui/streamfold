@@ -246,3 +246,48 @@ simpler and faster.
 See the [API reference](API.md) for limits and return types and the
 [benchmark report](benchmarks/SDK_ADAPTER_REPORT.md) for measured crossover
 points.
+
+## Upgrade from 0.1.22
+
+Most changes since 0.1.22 need no code changes.
+[CHANGELOG.md](CHANGELOG.md) lists them all; these four may need one.
+
+**Code that reads `OpenAiChatCompletionsEvent`.** `choices`, a choice's
+`delta`, and a tool call's `index` are now optional, and they,
+`delta.tool_calls`, `error.message`, and a tool call's `id`, `type`,
+`function.name`, and `function.arguments` accept `null`, as compatible servers
+send them. Code that only passes events to `openAIChatCompletions` still
+compiles. Code that reads these fields fails with errors such as
+`TS18049: 'event.choices' is possibly 'null' or 'undefined'`. Default each
+field where you read it:
+
+```ts
+import type { OpenAiChatCompletionsEvent } from "streamfold/openai";
+
+function toolIndexes(event: OpenAiChatCompletionsEvent): number[] {
+  if ("error" in event) return [];
+  return (event.choices ?? []).flatMap((choice) =>
+    (choice.delta?.tool_calls ?? []).flatMap((tool) => (tool.index == null ? [] : [tool.index])),
+  );
+}
+```
+
+This also compiles against 0.1.22, so you can change it before you upgrade.
+
+**Argument text for a call that already completed.** OpenAI Responses,
+`openAIAgents`, and `langchain` fail the read with `UNKNOWN_STREAM` when
+argument text arrives for a call that completed earlier in the same response,
+before `finish()`. 0.1.22 started the call again, so `finish()` returned it
+twice and an app could run the tool twice. If one `langchain` integration reads
+several model calls that repeat call IDs, give each model call its own
+integration, or call `finish()` between them.
+
+**Aborting during `readStructured`'s final `finish()`.** An abort there, such
+as from an `onDiagnostic` that aborts on `NO_TOOL_EVENTS` for a text-only
+response, rejects the read with `signal.reason`. 0.1.22 resolved. If you abort
+on purpose, catch the rejection and compare it with `controller.signal.reason`.
+
+**Field states after you edit a live `partialValue`.** In live mode, a key you
+remove from an object that is still open reads as `"partial"`, and a key you
+add reads as `"complete"`. 0.1.22 reported the reverse. Read field states
+before you edit the value, or use `snapshots: "immutable"` and edit a copy.

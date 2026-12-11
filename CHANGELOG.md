@@ -2,79 +2,17 @@
 
 ## Unreleased
 
-- Fix one tool call whose arguments never close crashing the whole process.
-  Each finished item in an open array or object kept a field-state node of
-  about 90 bytes, so `[0,0,0,…` sent in small deltas by a malicious or broken
-  OpenAI-compatible server retained 207 MiB of heap at 4 MiB of input, where
-  `JSON.parse` retains 20 MiB. With `--max-old-space-size=512`, V8 aborted the
-  process at about 8 MiB, inside the default 16 MiB `maxBytes`, and that ends
-  every stream, not just the one call. Field states now keep one entry per
-  open container on the path being written: the same input retains about
-  23 MiB and the read fails with `MAX_BYTES_EXCEEDED` at 16 MiB. Field states
-  are unchanged, except in live mode when you edit an open object:
-  `getFieldState` reads its finished keys from `partialValue`, so a key you
-  remove reads as `"partial"` and a key you add reads as `"complete"`.
-- Fix `pool.abort(id)` failing the whole read when it cancels one call of a
-  built-in adapter. MIGRATION.md documents it as the way to cancel a call, but
-  the call's next delta threw `UNKNOWN_STREAM` from the adapter, which then
-  aborted every other call. Adapters that start a call on its first delta
-  (OpenAI Responses, Mistral, and `langchain` for chunks without an index)
-  restarted it mid-document instead, and a completion that carries the final
-  input completed it anyway. The adapter now drops a cancelled call's
-  remaining deltas and its completion, and the other calls finish. That
-  includes a second completion event for the call, such as Vercel AI's
-  `tool-call` after `tool-input-end`, or `response.output_item.done` after an
-  OpenAI Responses MCP call's `.done`. A new start event with the same ID still
-  begins a new call, so retries that reuse an ID keep working. With the Vercel
-  AI adapter, so does a completion for that ID after a later `start-step`,
-  which a Mastra retry can send without a start. Cancelling still fails the
-  whole read in two cases: a Chat Completions stream that reuses a tool index
-  for the next call (LiteLLM) or sends no index, where the adapter needs the
-  cancelled call's complete arguments to tell where the next call starts, and
-  a Gemini call cancelled in a hop that cuts it off, which the next hop's
-  `step.start` resumes as a new call that starts mid-document.
-- Fix the Vercel AI adapter dropping a call in a later step that reuses the ID
-  of a call an earlier step completed and sends only its `tool-call` or
-  `tool-input-available`. A provider that reuses IDs across steps without
-  streaming the input, or a retry of a completed call, lost the new call with
-  no update and no diagnostic, as 0.1.22 did. After a `start-step`, that
-  completion now starts and completes a new call. A repeated completion in the
-  same step, or in a stream without step events, is still ignored, and a call
-  cancelled with `pool.abort(id)` stays closed until the next `start-step`.
-- Fix OpenAI Responses starting a call again when a delta for it arrives after
-  its `.done` event. The delta began a second call with the same ID, so
-  `finish()` could return two completions for one call and an app could run
-  the tool twice. The read now fails with `UNKNOWN_STREAM`, as it already did
-  for a delta after completion in the Vercel AI adapter. `openAIAgents` reads
-  Responses events the same way. A LangChain chunk that repeats a completed
-  call's ID no longer starts it again either, and its argument text fails the
-  same way.
-- Fix `pushAll()` returning `undefined` when an `onDiagnostic` callback pushes
-  into the same built-in integration stream. The nested call replaced the
-  stream's shared update batch and cleared it on return, so the outer event's
-  updates were lost, and `readStructured` then threw an uncoded
-  `TypeError: updates is not iterable`. Each call now keeps its own batch and
-  restores the outer event type for later diagnostics. A nested call that fails
-  the stream now fails the outer call with the same error, instead of letting
-  it go on with a failed stream.
-- Fix `readStructured` resolving normally when its signal is aborted during the
-  final `finish()`, for example by an `onDiagnostic` that aborts on
-  `NO_TOOL_EVENTS` for a text-only stream. The signal was only checked before
-  each yielded update, and a finish with nothing left to yield had none. The
-  read now rejects with `signal.reason`, as API.md documents.
-- Fix the Anthropic fine-grained tool streaming recovery example. It caught
-  only `INVALID_JSON` and `INCOMPLETE_JSON`, so input such as `{"a":1}}`
-  (`TRAILING_DATA`), `{"a":1]` (`MISMATCHED_CLOSING`), a leading `}`
-  (`UNEXPECTED_TOKEN`) or whitespace (`EMPTY_INPUT`) was rethrown and the raw
-  text was never sent back. Every one of these is a `SyntaxError` with the
-  call's `id`, and the example now checks for that. It also says how to tell
-  a `max_tokens` cut-off from a body that stopped mid-call, which fails the
-  same way at EOF with no `error.eventType`. No library code changed.
-- Fix the custom adapter example in MIGRATION.md failing on the first event
-  that isn't a tool event. Its mapper had no `default` case, so a text or ping
-  event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
-  adapter mapper must return an array"). The example now returns `[]` for
-  other events, as the API.md example does.
+- Keep a long string compact while it streams in small deltas. JavaScript
+  engines store `a + b` as a node that points at both strings, so every append
+  kept a node and the delta: on Node 24, an open 1 MiB string streamed in
+  4-character deltas, each a new string as SDK events deliver them, held 14.8
+  bytes of heap per character in a scanner and 24 in a pool, which also kept
+  every delta for `finish()`. Streamfold now joins every 1,024 appends to one
+  string into a flat block, and a pool joins its stored deltas the same way.
+  The same string holds 1.2 bytes per character in a scanner and 2.3 in a
+  pool. Streaming 1 MiB through a pool takes 12–14% less time, and at 8 MiB a
+  pool's `finish()` takes 11 ms instead of 74. Values, `partialValue`
+  identity, and `changes` are unchanged in both snapshot modes.
 - Build scanner, pool and built-in integration updates as object literals
   instead of spreading the parser state into each one, so pool pushes and
   `readStructured` spend less time per update. Updates keep the same keys in
@@ -88,7 +26,11 @@
   13–20% less median time in both modes (Node 24, Apple M1). A key found
   anywhere on the prototype chain, such as `__proto__`, `constructor`,
   `toString`, or one added to `Object.prototype`, is still defined, so it stays
-  an own data property and never runs an inherited setter. No API changes.
+  an own data property and doesn't run an inherited setter while the root
+  object or array is open. A push that opens and closes the root, including
+  complete initial input passed to `start` and a `finish(id, finalText)`
+  replacement, still runs a setter added to `Object.prototype`, as in 0.1.22.
+  No API changes.
 - Speed up pushes of short deltas, such as 2–8 character model tokens. Each
   push created a `DataView` and a `Uint8Array` over Wasm memory, encoded the
   chunk with `TextEncoder`, and called into Wasm twice for `bytesSeen`. The
@@ -115,16 +57,26 @@
   LM Studio, Fireworks, and Gemini's OpenAI-compatible endpoint send. The type
   now accepts them. A choice still needs a numeric `index`, and Responses
   events are still rejected. Runtime behavior is unchanged.
-- Keep a long string compact while it streams in small deltas. JavaScript
-  engines store `a + b` as a node that points at both strings, so every append
-  kept a node and the delta: on Node 24, an open 1 MiB string streamed in
-  4-character deltas held 14.8 bytes of heap per character in a scanner and 24
-  in a pool, which also kept every delta for `finish()`. Streamfold now joins
-  every 1,024 appends to one string into a flat block, and a pool joins its
-  stored deltas the same way. The same string holds 1.2 bytes per character in
-  a scanner and 2.3 in a pool. Streaming 1 MiB through a pool takes 12–14% less
-  time, and at 8 MiB a pool's `finish()` takes 11 ms instead of 74. Values,
-  `partialValue` identity, and `changes` are unchanged in both snapshot modes.
+- **Behavior change:** TypeScript code that reads `OpenAiChatCompletionsEvent`
+  needs null checks. `choices`, a choice's `delta`, and a tool call's `index`
+  are now optional, and they, `delta.tool_calls`, `error.message`, and a tool
+  call's `id`, `type`, `function.name`, and `function.arguments` accept
+  `null`. A function that compiled against 0.1.22 and reads
+  `event.choices.flatMap(...)` now fails with `TS18049: 'event.choices' is
+  possibly 'null' or 'undefined'`. Default each field where you read it, such
+  as `event.choices ?? []` and `choice.delta?.tool_calls ?? []`; MIGRATION.md
+  has an example. Code that only passes events to `openAIChatCompletions` or
+  `readStructured` still compiles.
+- Fix one tool call whose arguments never close crashing the whole process.
+  Each finished item in an open array or object kept a field-state node of
+  about 90 bytes, so `[0,0,0,…` sent in small deltas by a malicious or broken
+  OpenAI-compatible server retained 207 MiB of heap at 4 MiB of input, where
+  `JSON.parse` retains 20 MiB. With `--max-old-space-size=512`, V8 aborted the
+  process at about 8 MiB, inside the default 16 MiB `maxBytes`, and that ends
+  every stream, not just the one call. Field states now keep one entry per
+  open container on the path being written: the same input retains about
+  23 MiB and the read fails with `MAX_BYTES_EXCEEDED` at 16 MiB. Field states
+  of values you don't edit are unchanged.
 - Fix a partial number just over 800 characters failing every stream with
   `WASM_TRAP` when Wasm memory runs out, instead of failing its own stream with
   `WASM_OUT_OF_MEMORY` as 0.1.22 documents. Past 800 characters, a partial
@@ -134,6 +86,80 @@
   aborts on failure, so near the 4 GiB wasm32 limit the shared instance
   trapped. The reservation now covers the longest rewritten patch. Values were
   never wrong.
+- **Behavior change:** in live mode, `getFieldState` reads an open object's
+  finished keys from `partialValue`, so after you edit that object, a key you
+  removed reads as `"partial"` and a key you added reads as `"complete"`.
+  0.1.22 reported the reverse. Array items, immutable snapshots, and values
+  you don't edit are unchanged.
+- **Behavior change:** OpenAI Responses fails the read with `UNKNOWN_STREAM`
+  when a delta for a call arrives after its `.done` event, as the Vercel AI
+  adapter already did for a delta after completion. 0.1.22 started a second
+  call with the same ID, so `finish()` returned two completions for one call
+  and an app could run the tool twice. `openAIAgents` reads Responses events
+  the same way. In `langchain`, a chunk that repeats a completed call's ID no
+  longer starts the call again either: without argument text it is ignored,
+  and with argument text the read fails with `UNKNOWN_STREAM`. `langchain`
+  accepts the ID again after `finish()`.
+- Fix the custom adapter example in MIGRATION.md failing on the first event
+  that isn't a tool event. Its mapper had no `default` case, so a text or ping
+  event returned `undefined` and the read failed with `INTEGRATION_ERROR` ("An
+  adapter mapper must return an array"). The example now returns `[]` for
+  other events, as the API.md example does.
+- Fix the Anthropic fine-grained tool streaming recovery example. It caught
+  only `INVALID_JSON` and `INCOMPLETE_JSON`, so input such as `{"a":1}}`
+  (`TRAILING_DATA`), `{"a":1]` (`MISMATCHED_CLOSING`), a leading `}`
+  (`UNEXPECTED_TOKEN`) or whitespace (`EMPTY_INPUT`) was rethrown and the raw
+  text was never sent back. Every one of these is a `SyntaxError` with the
+  call's `id`, and the example now checks for that. It also says how to tell
+  a `max_tokens` cut-off from a body that stopped mid-call, which fails the
+  same way at EOF with no `error.eventType`. No library code changed.
+- **Behavior change:** `readStructured` rejects with `signal.reason` when its
+  signal is aborted during the final `finish()`, as API.md documents, for
+  example by an `onDiagnostic` that aborts on `NO_TOOL_EVENTS` for a
+  text-only stream. 0.1.22 resolved normally: the signal was only checked
+  before each yielded update, and a finish with nothing left to yield had
+  none.
+- Fix `pushAll()` returning `undefined` when an `onDiagnostic` callback pushes
+  into the same built-in integration stream. The nested call replaced the
+  stream's shared update batch and cleared it on return, so the outer event's
+  updates were lost, and `readStructured` then threw an uncoded
+  `TypeError: updates is not iterable`. Each call now keeps its own batch and
+  restores the outer event type for later diagnostics.
+- **Behavior change:** when a `push` or `pushAll` that an `onDiagnostic`
+  callback makes fails a built-in integration stream, the outer `push` or
+  `pushAll` throws the same error. 0.1.22 returned from the outer call
+  (`pushAll` with `undefined`, `push` with its update), and only the next call
+  threw.
+- Fix `pool.abort(id)` failing the whole read when it cancels one call of a
+  built-in adapter. MIGRATION.md documents it as the way to cancel a call, but
+  the call's next delta threw `UNKNOWN_STREAM` from the adapter, which then
+  aborted every other call. Adapters that start a call on its first delta
+  (OpenAI Responses, Mistral, and `langchain` for chunks without an index)
+  restarted it mid-document instead, and a completion that carries the final
+  input completed it anyway. The adapter now drops a cancelled call's
+  remaining deltas and its completion, and the other calls finish. That
+  includes a second completion event for the call, such as Vercel AI's
+  `tool-call` after `tool-input-end`, or `response.output_item.done` after an
+  OpenAI Responses MCP call's `.done`. A new start event with the same ID still
+  begins a new call, so retries that reuse an ID keep working with adapters
+  that have start events. With the Vercel AI adapter, so does a completion for
+  that ID after a later `start-step`, which a Mastra retry can send without a
+  start. `langchain` has no start event: the chunk that carries an ID starts
+  the call, so chunks that repeat a cancelled call's ID are dropped, even at a
+  new index, until `finish()`. Cancelling still fails the whole read in two
+  cases: a Chat Completions stream that reuses a tool index for the next call
+  (LiteLLM) or sends no index, where the adapter needs the cancelled call's
+  complete arguments to tell where the next call starts, and a Gemini call
+  cancelled in a hop that cuts it off, which the next hop's `step.start`
+  resumes as a new call that starts mid-document.
+- Fix the Vercel AI adapter dropping a call in a later step that reuses the ID
+  of a call an earlier step completed and sends only its `tool-call` or
+  `tool-input-available`. A provider that reuses IDs across steps without
+  streaming the input, or a retry of a completed call, lost the new call with
+  no update and no diagnostic, as 0.1.22 did. After a `start-step`, that
+  completion now starts and completes a new call. A repeated completion in the
+  same step, or in a stream without step events, is still ignored, and a call
+  cancelled with `pool.abort(id)` stays closed until the next `start-step`.
 
 ## 0.1.22
 

@@ -129,10 +129,11 @@ Every 1,024 appends to one string, Streamfold joins the recent deltas into one
 flat block. An open string then takes about 1 byte per character, or 2 for
 text outside Latin-1, plus fewer than 1,024 recent deltas. A pool also keeps
 the streamed text for `finish()` and joins it the same way, about 1 more byte
-per character. On Node 24, a 1 MiB string streamed in 4-character deltas
-holds 1.2 bytes per character in a scanner and 2.3 in a pool, down from 14.8
-and 24. Values, `partialValue` identity, and `changes` are the same as
-without joining, in both snapshot modes.
+per character, or 2 more outside Latin-1. On Node 24, a 1 MiB string streamed
+in 4-character deltas, each a new string as SDK events deliver them, holds 1.2
+bytes per character in a scanner and 2.3 in a pool, down from 14.8 and 24.
+Values, `partialValue` identity, and `changes` are the same as without
+joining, in both snapshot modes.
 
 Chunks contain Unicode text and are encoded as UTF-8. Valid surrogate pairs
 can span pushes; raw unpaired UTF-16 code units throw `INVALID_CHUNK` rather
@@ -1047,9 +1048,12 @@ The adapter drops that call's remaining deltas and its completion events, so
 nothing more is emitted for it, and the other calls keep streaming. A later
 start event with the same ID begins a new call. With the Vercel AI adapter, so
 does a completion for the ID after a later `start-step`, which a Mastra retry
-can send without a start. Calling `pool.finish(id)` yourself ends a call the
-same way. Through 0.1.22, the cancelled call's next delta failed the read,
-usually with `UNKNOWN_STREAM`, and aborted every other call.
+can send without a start. `langchain` has no start event: the chunk that
+carries an ID starts the call, so chunks that repeat a cancelled call's ID are
+dropped, even at a new index, until `finish()`. Calling `pool.finish(id)`
+yourself ends a call the same way. Through 0.1.22, the cancelled call's next
+delta failed the read, usually with `UNKNOWN_STREAM`, and aborted every other
+call.
 
 Cancelling still fails the whole read in two cases. A Chat Completions stream
 that reuses a tool index for the next call, as LiteLLM does, or sends no index,
@@ -1478,9 +1482,9 @@ parsing or cleanup.
 
 A built-in integration's callback can push into the stream it reports on, for
 example to feed a replacement event. The nested call returns its own updates,
-and the outer `pushAll` still returns the updates for its event. If the nested
-call fails the stream, the outer call throws that same error, and later calls
-do too.
+and the outer `push` or `pushAll` still returns the result for its event. If
+the nested call fails the stream, the outer `push` or `pushAll` throws that
+same error, and later calls do too.
 
 Custom factories accept the same callback in their options:
 `weatherAdapter({ snapshots: "immutable", onDiagnostic })`. Custom diagnostics
