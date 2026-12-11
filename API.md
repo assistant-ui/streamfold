@@ -1083,7 +1083,12 @@ Outside SDK step boundaries, `tool-input-end` continues to complete a call
 immediately; with no argument text it completes as `{}`, as `ai` does for
 empty tool input.
 `tool-call` and UI `tool-input-available` events also work without preceding
-deltas. Repeated completion events do not emit duplicate results.
+deltas. A repeated completion event in the same step, or in a stream without
+step events, does not emit a duplicate result. After a later `start-step`, a
+completion for the ID of a call an earlier step completed or cancelled begins a
+new call, such as a retry or a provider that reuses IDs across steps. Through
+0.1.22, a completion for a completed call's ID was dropped without a
+diagnostic.
 
 A `tool-input-start` with `inputEncoding: "text"` starts a call whose deltas
 are raw text, not JSON. `ai` 7.0.142 and later set it for OpenAI custom

@@ -166,9 +166,12 @@ export const createIntegration = (
       missingId(id) || isDetached(id) ? undefined : record("update", pool.push(id, delta)),
     has: (id) => pool.has(id),
     closed: isClosed,
-    // A new step can retry a call an earlier step closed, even with no start.
+    // A new step can retry or reuse the ID of a call an earlier step cancelled
+    // or completed, even with no start. Repeated completions are only ignored
+    // within the step that completed the call.
     forgetClosed() {
       for (const id of startedIds.keys()) if (!pool.has(id)) startedIds.delete(id);
+      completedIds.clear();
     },
     complete,
     unmatched,
