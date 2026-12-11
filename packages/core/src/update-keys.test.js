@@ -196,6 +196,15 @@ test("a push wrapped on the prototype keeps the keys it returns", async (t) => {
   };
   const traced = [...typed.update, "traceId"];
 
+  const custom = defineAdapter((event) => event)();
+  const [, delta] = custom.pushAll([
+    { type: "start", id: "custom" },
+    { type: "delta", id: "custom", text: "{}" },
+    { type: "end", id: "custom" },
+  ]);
+  assert.deepEqual(keysOf(delta), traced);
+  assert.equal(delta.traceId, "trace");
+
   const pushed = pushEvents(openAI(createStructuredStreamPool())).filter(({ type }) => type === "update");
   assert.equal(pushed.length, 2);
   for (const update of pushed) {
