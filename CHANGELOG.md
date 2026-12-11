@@ -2,21 +2,6 @@
 
 ## Unreleased
 
-- **Behavior change:** Malformed input reports the same error `code` and
-  `byteOffset` however it is split into pushes. The scanner checks a chunk's
-  brackets and limits before the parser reads any of it, but it skips most
-  syntax, so a whole-document push reported a later bracket error than the same
-  text in smaller chunks. `{"a":1x}}` failed with `TRAILING_DATA` at 8 when
-  pushed whole and with `INVALID_JSON` at 6, the `x`, when split before the
-  `}}`. `[x,[[[` with `maxDepth: 3` failed with `MAX_DEPTH_EXCEEDED`, which
-  points at the limit, instead of `INVALID_JSON` at 1. A whole push now reports
-  what split pushes already did: the first byte the parser rejects, or
-  `MAX_DEPTH_EXCEEDED` only when the bracket that exceeds the limit is that
-  byte or an earlier one. A bracket or separator after a top-level number or
-  literal and whitespace, such as `1 }`, now fails with `TRAILING_DATA` in
-  every split; it reported `UNEXPECTED_TOKEN` unless a push ended at the
-  whitespace. `MAX_BYTES_EXCEEDED` still rejects a whole push and reports the
-  bytes accepted before it. Valid input is unchanged.
 - Fix one tool call whose arguments never close crashing the whole process.
   Each finished item in an open array or object kept a field-state node of
   about 90 bytes, so `[0,0,0,…` sent in small deltas by a malicious or broken
@@ -48,6 +33,14 @@
   cancelled call's complete arguments to tell where the next call starts, and
   a Gemini call cancelled in a hop that cuts it off, which the next hop's
   `step.start` resumes as a new call that starts mid-document.
+- Fix the Vercel AI adapter dropping a call in a later step that reuses the ID
+  of a call an earlier step completed and sends only its `tool-call` or
+  `tool-input-available`. A provider that reuses IDs across steps without
+  streaming the input, or a retry of a completed call, lost the new call with
+  no update and no diagnostic, as 0.1.22 did. After a `start-step`, that
+  completion now starts and completes a new call. A repeated completion in the
+  same step, or in a stream without step events, is still ignored, and a call
+  cancelled with `pool.abort(id)` stays closed until the next `start-step`.
 - Fix OpenAI Responses starting a call again when a delta for it arrives after
   its `.done` event. The delta began a second call with the same ID, so
   `finish()` could return two completions for one call and an app could run
@@ -86,8 +79,24 @@
   instead of spreading the parser state into each one, so pool pushes and
   `readStructured` spend less time per update. Updates keep the same keys in
   the same order in both snapshot modes. Typed updates from a pool from another
-  copy of the package, a subclass that overrides `push`, or the caller's own
-  pool still carry every key that pool's `push` returns.
+  copy of the package, a subclass that overrides `push`, the caller's own pool,
+  or a `push` wrapped on the pool or on `StructuredStreamPool.prototype`, such
+  as by tracing, still carry every key that `push` returns.
+- **Behavior change:** Malformed input reports the same error `code` and
+  `byteOffset` however it is split into pushes. The scanner checks a chunk's
+  brackets and limits before the parser reads any of it, but it skips most
+  syntax, so a whole-document push reported a later bracket error than the same
+  text in smaller chunks. `{"a":1x}}` failed with `TRAILING_DATA` at 8 when
+  pushed whole and with `INVALID_JSON` at 6, the `x`, when split before the
+  `}}`. `[x,[[[` with `maxDepth: 3` failed with `MAX_DEPTH_EXCEEDED`, which
+  points at the limit, instead of `INVALID_JSON` at 1. A whole push now reports
+  what split pushes already did: the first byte the parser rejects, or
+  `MAX_DEPTH_EXCEEDED` only when the bracket that exceeds the limit is that
+  byte or an earlier one. A bracket or separator after a top-level number or
+  literal and whitespace, such as `1 }`, now fails with `TRAILING_DATA` in
+  every split; it reported `UNEXPECTED_TOKEN` unless a push ended at the
+  whitespace. `MAX_BYTES_EXCEEDED` still rejects a whole push and reports the
+  bytes accepted before it. Valid input is unchanged.
 - Add new object keys and array items to live and immutable snapshots by
   assignment instead of `Object.defineProperty`, so no property descriptor is
   built for each one. Streaming 16 KB of records in 256-character chunks took
@@ -131,6 +140,15 @@
   a scanner and 2.3 in a pool. Streaming 1 MiB through a pool takes 12–14% less
   time, and at 8 MiB a pool's `finish()` takes 11 ms instead of 74. Values,
   `partialValue` identity, and `changes` are unchanged in both snapshot modes.
+- Fix a partial number just over 800 characters failing every stream with
+  `WASM_TRAP` when Wasm memory runs out, instead of failing its own stream with
+  `WASM_OUT_OF_MEMORY` as 0.1.22 documents. Past 800 characters, a partial
+  number's patch is rewritten as `0.<800 digits>e<exponent>`, which can be up
+  to 6 bytes longer than the prefix it replaces, but only the prefix's length
+  was reserved. The extra bytes grew the patch buffer with an allocation that
+  aborts on failure, so near the 4 GiB wasm32 limit the shared instance
+  trapped. The reservation now covers the longest rewritten patch. Values were
+  never wrong.
 
 ## 0.1.22
 

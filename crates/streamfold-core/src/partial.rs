@@ -407,9 +407,15 @@ impl NumberToken {
     }
 
     /// Bytes `write_partial_value` writes at most: the longest valid prefix,
-    /// or a sign, `0.`, the kept digits, a rounding digit, and an exponent.
+    /// or a sign, `0.`, the kept digits, a rounding digit, `e`, and an `i64`
+    /// exponent of at most 20 bytes. The rewritten form can be longer than a
+    /// prefix just past `NUMBER_PATCH_DIGITS`, so it is not capped by it.
     fn partial_value_bound(&self) -> usize {
-        self.valid_length.min(NUMBER_PATCH_DIGITS + 32)
+        if self.valid_length <= NUMBER_PATCH_DIGITS {
+            self.valid_length
+        } else {
+            NUMBER_PATCH_DIGITS + 32
+        }
     }
 
     /// Writes text that `Number()` parses to the same value as the longest
@@ -1295,6 +1301,61 @@ mod tests {
             long(&[b"0.", &[b'0'; 1000], b"e", &[b'9'; 1000]]),
         ] {
             assert_number_prefixes(&input);
+        }
+    }
+
+    #[test]
+    fn partial_number_text_fits_its_reserved_bound() {
+        let cat = |parts: &[&[u8]]| parts.concat();
+        let zeros = |count: usize| vec![b'0'; count];
+        let exponents: [&[u8]; 9] = [
+            b"",
+            b"e",
+            b"e-",
+            b"e7",
+            b"E+7",
+            b"e-7",
+            b"e0000000000000000000000001",
+            b"e9999999999999999999999999",
+            b"e-9999999999999999999999999",
+        ];
+        for digits in 795..=840 {
+            let ones = vec![b'1'; digits];
+            let half = digits / 2;
+            let mantissas = [
+                // Every dropped digit is nonzero, so a rounding digit is added.
+                ones.clone(),
+                // Only zeros are dropped, so they are trimmed instead.
+                cat(&[b"9", &zeros(digits - 1)]),
+                cat(&[&ones[..half], b".", &ones[half..]]),
+                cat(&[b"0.", &ones]),
+                cat(&[b"0.", &zeros(half), &ones[half..]]),
+                cat(&[b"0.", &zeros(digits)]),
+            ];
+            for sign in [&b""[..], b"-"] {
+                for mantissa in &mantissas {
+                    for exponent in exponents {
+                        let input = cat(&[sign, mantissa, exponent]);
+                        let mut number = NumberToken::new(input[0], 0).unwrap();
+                        for length in 1..=input.len() {
+                            if length > 1 {
+                                number.push(input[length - 1], length - 1).unwrap();
+                            }
+                            // Shorter mantissas are covered by smaller `digits`.
+                            if length < sign.len() + mantissa.len() {
+                                continue;
+                            }
+                            let written = partial_number_text(&number).len();
+                            assert!(
+                                written <= number.partial_value_bound(),
+                                "{written} bytes written, {} reserved, for {:?}",
+                                number.partial_value_bound(),
+                                String::from_utf8_lossy(&input[..length])
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 

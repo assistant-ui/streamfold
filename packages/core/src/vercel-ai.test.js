@@ -296,6 +296,82 @@ test("Vercel truncated steps still complete argument text that is already comple
   }
 });
 
+// A provider that reuses call IDs across steps, or a retry of a completed call,
+// sends only the final input in the next step.
+const reusedIdEvents = (format, streamed) => {
+  const ui = format === "ui";
+  const key = ui ? "toolCallId" : "id";
+  const final = (input) => ({ type: ui ? "tool-input-available" : "tool-call", toolCallId: "call_0", toolName: "weather", input });
+  const finishStep = { type: "finish-step", ...(ui ? {} : { finishReason: "tool-calls" }) };
+  return [
+    { type: "start" },
+    { type: "start-step" },
+    ...(streamed ? [
+      { type: "tool-input-start", [key]: "call_0", toolName: "weather" },
+      { type: "tool-input-delta", [key]: "call_0", [ui ? "inputTextDelta" : "delta"]: '{"city":"Paris"}' },
+      ...(ui ? [] : [{ type: "tool-input-end", id: "call_0" }]),
+    ] : []),
+    final({ city: "Paris" }),
+    final({ city: "Paris" }),
+    finishStep,
+    { type: "start-step" },
+    final({ city: "Rome" }),
+    final({ city: "Rome" }),
+    finishStep,
+    { type: "finish", finishReason: "tool-calls" },
+  ];
+};
+
+test("Vercel completes a later step's call that reuses a completed call's ID without a start", async () => {
+  for (const format of ["full", "ui"]) {
+    for (const streamed of [true, false]) {
+      for (const snapshots of ["live", "immutable"]) {
+        const label = `${format}, ${streamed ? "streamed" : "completion-only"} first call, ${snapshots}`;
+        const diagnostics = [];
+        const updates = [];
+        for await (const update of readStructured(reusedIdEvents(format, streamed), {
+          integration: vercelAI,
+          limits: { snapshots },
+          onDiagnostic: (value) => diagnostics.push(value.code),
+        })) {
+          updates.push([update.type, update.id, update.type === "complete" ? update.value : undefined]);
+        }
+        // Each step's repeated completion is still a duplicate.
+        assert.deepEqual(updates.filter(([type]) => type !== "update"), [
+          ["start", "call_0", undefined],
+          ["complete", "call_0", { city: "Paris" }],
+          ["start", "call_0", undefined],
+          ["complete", "call_0", { city: "Rome" }],
+        ], label);
+        assert.deepEqual(diagnostics, [], label);
+      }
+    }
+  }
+});
+
+test("Vercel keeps a reused ID's call closed when it is cancelled in its own step", () => {
+  const pool = createStructuredStreamPool();
+  const stream = vercelAI(pool);
+  const push = (event) => stream.pushAll(event).map(({ type, id }) => `${type}:${id}`);
+  const final = (city) => ({ type: "tool-call", toolCallId: "a", toolName: "weather", input: { city } });
+
+  push({ type: "start-step" });
+  assert.deepEqual(push(final("Paris")), ["start:a", "complete:a"]);
+  push({ type: "finish-step", finishReason: "tool-calls" });
+  push({ type: "start-step" });
+  assert.deepEqual(push({ type: "tool-input-start", id: "a", toolName: "weather" }), ["start:a"]);
+  push({ type: "tool-input-delta", id: "a", delta: '{"city":' });
+  assert.equal(pool.abort("a"), true);
+  push({ type: "tool-input-end", id: "a" });
+  assert.deepEqual(push(final("Rome")), []);
+  push({ type: "finish-step", finishReason: "tool-calls" });
+  // The next step forgets the cancelled call, so a completion-only retry runs.
+  push({ type: "start-step" });
+  assert.deepEqual(push(final("Oslo")), ["start:a", "complete:a"]);
+  assert.deepEqual(stream.finish().map(({ value }) => value), [{ city: "Paris" }, { city: "Oslo" }]);
+  assert.equal(pool.size, 0);
+});
+
 test("Vercel final inputs stay authoritative after empty argument text", () => {
   const stream = vercelAI();
   stream.pushAll({ type: "start-step" });
