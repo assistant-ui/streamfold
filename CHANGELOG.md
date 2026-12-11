@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.23
 
 - Keep a long string compact while it streams in small deltas. JavaScript
   engines store `a + b` as a node that points at both strings, so every append

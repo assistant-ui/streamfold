@@ -249,8 +249,8 @@ points.
 
 ## Upgrade from 0.1.22
 
-Most changes since 0.1.22 need no code changes.
-[CHANGELOG.md](CHANGELOG.md) lists them all; these four may need one.
+Most changes in 0.1.23 need no code changes. The five cases below may affect
+your application. See the [changelog](CHANGELOG.md#0123) for the full list.
 
 **Code that reads `OpenAiChatCompletionsEvent`.** `choices`, a choice's
 `delta`, and a tool call's `index` are now optional, and they,
@@ -291,3 +291,9 @@ on purpose, catch the rejection and compare it with `controller.signal.reason`.
 remove from an object that is still open reads as `"partial"`, and a key you
 add reads as `"complete"`. 0.1.22 reported the reverse. Read field states
 before you edit the value, or use `snapshots: "immutable"` and edit a copy.
+
+**Code that matches parser errors.** For malformed JSON, update assertions that
+depend on how the input was chunked. For example, pushing `{"a":1x}}` now
+reports `INVALID_JSON` at byte 6 whether the closing braces arrive in the same
+push or the next one. The whole push reported `TRAILING_DATA` at byte 8 in
+0.1.22.
