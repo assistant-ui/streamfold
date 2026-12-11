@@ -124,6 +124,15 @@
   a scanner and 2.3 in a pool. Streaming 1 MiB through a pool takes 12–14% less
   time, and at 8 MiB a pool's `finish()` takes 11 ms instead of 74. Values,
   `partialValue` identity, and `changes` are unchanged in both snapshot modes.
+- Fix a partial number just over 800 characters failing every stream with
+  `WASM_TRAP` when Wasm memory runs out, instead of failing its own stream with
+  `WASM_OUT_OF_MEMORY` as 0.1.22 documents. Past 800 characters, a partial
+  number's patch is rewritten as `0.<800 digits>e<exponent>`, which can be up
+  to 6 bytes longer than the prefix it replaces, but only the prefix's length
+  was reserved. The extra bytes grew the patch buffer with an allocation that
+  aborts on failure, so near the 4 GiB wasm32 limit the shared instance
+  trapped. The reservation now covers the longest rewritten patch. Values were
+  never wrong.
 
 ## 0.1.22
 
