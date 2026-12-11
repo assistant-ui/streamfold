@@ -4,6 +4,7 @@ import {
   isStructuredStreamError,
   streamError,
 } from "./internal/errors.js";
+import { typedUpdate } from "./internal/builtin-push.js";
 import { emitDiagnostic } from "./internal/diagnostics.js";
 
 export function defineAdapter(mapEvent) {
@@ -106,10 +107,7 @@ export function defineAdapter(mapEvent) {
                 if (typeof operation.text !== "string") {
                   throw new TypeError("An adapter delta must include text");
                 }
-                updates.push({
-                  type: "update",
-                  ...pool.push(id, operation.text),
-                });
+                updates.push(typedUpdate(pool, pool.push(id, operation.text)));
                 break;
               case "end":
                 operationContext.operation = "finish";

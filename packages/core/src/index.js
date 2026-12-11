@@ -418,6 +418,14 @@ const setAtPath = (root, path, value, append = false) => {
 // array of 2 million numbers hold over 200 MiB of heap.
 const createFieldStates = () => ({ complete: false, path: [], containers: [] });
 
+// Shortens the open path to `length` keys. Writing an array's length is a
+// runtime call even when nothing changes, so the usual cases, no change or one
+// finished key, are handled without it.
+const truncatePath = (path, length) => {
+  if (path.length === length + 1) path.pop();
+  else if (path.length !== length) path.length = length;
+};
+
 // Starts writing the value at `path`, or restarts it for a duplicate key or a
 // replacement number. Its parents are the open containers already on the path.
 const openField = (fields, path) => {
@@ -429,7 +437,7 @@ const openField = (fields, path) => {
     return;
   }
   if (fields.containers.length > depth) fields.containers.length = depth;
-  fields.path.length = depth - 1;
+  truncatePath(fields.path, depth - 1);
   fields.path.push(String(path[depth - 1]));
 };
 
@@ -448,7 +456,7 @@ const completeField = (fields, path) => {
     return;
   }
   if (fields.containers.length > depth) fields.containers.length = depth;
-  fields.path.length = depth - 1;
+  truncatePath(fields.path, depth - 1);
   if (fields.containers[depth - 1] >= 0)
     fields.containers[depth - 1] = Number(path[depth - 1]) + 1;
 };
@@ -472,8 +480,8 @@ const isFieldComplete = (fields, value, path) => {
     if (finished === undefined) return false;
     if (key !== fields.path[depth])
       return finished < 0 ? hasOwnKey(container, key) : isFinishedIndex(key, finished);
+    if (++depth === path.length) return false;
     container = hasOwnKey(container, key) ? container[key] : undefined;
-    depth++;
   }
   return false;
 };

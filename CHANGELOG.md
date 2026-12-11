@@ -39,6 +39,21 @@
   JavaScript. On Node 24 (Apple M1), a 16 KB tool call streamed in 2–8
   character deltas takes 16–21% less time, and 256-character deltas are
   unchanged. Values, patches, `bytesSeen` and errors are unchanged.
+- Spend less CPU on each streamed event. `readStructured` without a `signal`
+  now creates two fewer promises per event, a `defineAdapter` adapter builds
+  ordinary pool updates without spreading them, per-event bookkeeping skips array writes
+  that change nothing, and `getFieldState` no longer looks up the value it
+  already knows is partial. Updates, field states, cleanup, and errors are
+  unchanged. On Node 24 (Apple M1), `benchmarks/managed-reads.mjs` at load
+  5–6 measured 15–22% less median time reading 1,000 ignored events without
+  a `signal`, and 12–15% less for a 191-event tool call, over six runs with
+  an independent A/A within 3%. On a more loaded machine (load 7–106), one
+  streamed tool call read through `readStructured` used 7–20% less median
+  main-thread CPU across the OpenAI Responses, Chat Completions, Anthropic,
+  Vercel AI, and Gemini adapters, against an A/A spread of up to 5%. A repeat at load 5–16 measured
+  10% less for Anthropic and 5% for OpenAI Responses, against A/A spreads of
+  7% and 6%. Reads with a `signal`, and `getFieldState` on a 2,000-key
+  object, showed no change beyond noise.
 - Name the SDK versions the integration tests run against: `openai` 7.71.0,
   `ai` 7.0.186, `@openrouter/sdk` 1.5.151, and `assistant-stream` 0.3.59. The
   docs still named the versions from before the development dependencies were

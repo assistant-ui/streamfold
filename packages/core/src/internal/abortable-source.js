@@ -25,11 +25,18 @@ export function abortableSource(events, signal, onAbort) {
       throw new TypeError("Iterator `next()` must return an object; return `{ done, value }` for each read.");
     }
     const done = Boolean(next.done);
-    return { done, value: synchronous ? await next.value : done ? undefined : next.value };
+    const result = { done, value: synchronous ? await next.value : done ? undefined : next.value };
+    // Without a signal, `next()` is this function, so it settles the end here.
+    if (done && signal === undefined) settle();
+    return result;
   };
   const scheduled = signal === undefined ? undefined : Promise.resolve();
   const pull = signal === undefined ? read : () => scheduled.then(read);
   let closed = false;
+  const settle = () => {
+    closed = true;
+    reader?.releaseLock();
+  };
   // Managed consumption serializes reads and cleanup, so only one wait is active.
   let rejectPending;
   const waitFor = (promise) => signal === undefined ? Promise.resolve(promise) : new Promise((resolve, reject) => {
@@ -82,14 +89,11 @@ export function abortableSource(events, signal, onAbort) {
 
   return {
     [Symbol.asyncIterator]() { return this; },
-    async next() {
-      signal?.throwIfAborted();
+    next: signal === undefined ? read : async () => {
+      signal.throwIfAborted();
       const result = await waitFor(pull());
-      signal?.throwIfAborted();
-      if (result.done) {
-        closed = true;
-        reader?.releaseLock();
-      }
+      signal.throwIfAborted();
+      if (result.done) settle();
       return result;
     },
     async return() {

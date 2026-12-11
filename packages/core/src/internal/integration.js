@@ -5,7 +5,7 @@ import {
 } from "./errors.js";
 import { emitDiagnostic } from "./diagnostics.js";
 import { describe, invalidOptions, isOptionsObject } from "./options.js";
-import { builtinPush } from "./builtin-push.js";
+import { typedUpdate } from "./builtin-push.js";
 
 const integrationStates = new WeakMap();
 
@@ -33,25 +33,6 @@ const factoryNames = {
 // package still works.
 const poolMethods = ["start", "push", "finish", "abort", "has"];
 
-// This package's own pool push returns these keys in this order, so its update
-// is built without a spread. Any other push, such as another copy of the
-// package's, a subclass override, the caller's own, or a wrapper installed on
-// the pool or on `StructuredStreamPool.prototype`, keeps the spread and
-// whatever keys it returns.
-const typedUpdate = (pool, result) =>
-  pool.push === builtinPush
-    ? {
-        type: "update",
-        id: result.id,
-        bytesSeen: result.bytesSeen,
-        depth: result.depth,
-        complete: result.complete,
-        inString: result.inString,
-        changes: result.changes,
-        partialValue: result.partialValue,
-      }
-    : { type: "update", ...result };
-
 // Reports every invalid argument at once, before any event arrives, instead of
 // failing on the first event with an unrelated error.
 const assertArguments = (pool, adapter, options) => {
@@ -77,9 +58,11 @@ const assertArguments = (pool, adapter, options) => {
   }
 };
 
+// A reader clears this after every event. Writing an array's length costs a
+// runtime call even when it is already 0, so the write is skipped then.
 export const clearCompletionHistory = (stream) => {
   const state = integrationStates.get(stream);
-  if (state !== undefined) state.completed.length = 0;
+  if (state !== undefined && state.completed.length !== 0) state.completed.length = 0;
 };
 
 export const disposeIntegration = (stream) => {
