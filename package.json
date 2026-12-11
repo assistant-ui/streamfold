@@ -36,7 +36,7 @@
     "@ag-ui/core": "1.0.5",
     "@anthropic-ai/sdk": "1.14.0",
     "@aws-sdk/client-bedrock-runtime": "3.1161.0",
-    "@earendil-works/pi-ai": "1.6.0",
+    "@earendil-works/pi-ai": "1.8.0",
     "@google/genai": "3.6.1",
     "@langchain/core": "1.4.1",
     "@langchain/langgraph": "1.7.5",
