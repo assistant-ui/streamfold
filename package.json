@@ -46,7 +46,7 @@
     "@mistralai/mistralai": "3.4.0",
     "@openai/agents": "0.22.0",
     "@openrouter/sdk": "1.5.151",
-    "@strands-agents/sdk": "1.27.0",
+    "@strands-agents/sdk": "1.28.0",
     "ai": "7.0.186",
     "assistant-stream": "0.3.59",
     "bumpp": "^12.3.0",
