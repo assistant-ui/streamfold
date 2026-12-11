@@ -33,6 +33,14 @@
   cancelled call's complete arguments to tell where the next call starts, and
   a Gemini call cancelled in a hop that cuts it off, which the next hop's
   `step.start` resumes as a new call that starts mid-document.
+- Fix the Vercel AI adapter dropping a call in a later step that reuses the ID
+  of a call an earlier step completed and sends only its `tool-call` or
+  `tool-input-available`. A provider that reuses IDs across steps without
+  streaming the input, or a retry of a completed call, lost the new call with
+  no update and no diagnostic, as 0.1.22 did. After a `start-step`, that
+  completion now starts and completes a new call. A repeated completion in the
+  same step, or in a stream without step events, is still ignored, and a call
+  cancelled with `pool.abort(id)` stays closed until the next `start-step`.
 - Fix OpenAI Responses starting a call again when a delta for it arrives after
   its `.done` event. The delta began a second call with the same ID, so
   `finish()` could return two completions for one call and an app could run
@@ -71,8 +79,9 @@
   instead of spreading the parser state into each one, so pool pushes and
   `readStructured` spend less time per update. Updates keep the same keys in
   the same order in both snapshot modes. Typed updates from a pool from another
-  copy of the package, a subclass that overrides `push`, or the caller's own
-  pool still carry every key that pool's `push` returns.
+  copy of the package, a subclass that overrides `push`, the caller's own pool,
+  or a `push` wrapped on the pool or on `StructuredStreamPool.prototype`, such
+  as by tracing, still carry every key that `push` returns.
 - Add new object keys and array items to live and immutable snapshots by
   assignment instead of `Object.defineProperty`, so no property descriptor is
   built for each one. Streaming 16 KB of records in 256-character chunks took
@@ -80,6 +89,22 @@
   anywhere on the prototype chain, such as `__proto__`, `constructor`,
   `toString`, or one added to `Object.prototype`, is still defined, so it stays
   an own data property and never runs an inherited setter. No API changes.
+- Spend less CPU on each streamed event. `readStructured` without a `signal`
+  now creates two fewer promises per event, a `defineAdapter` adapter builds
+  each update without copying it, per-event bookkeeping skips array writes
+  that change nothing, and `getFieldState` no longer looks up the value it
+  already knows is partial. Updates, field states, cleanup, and errors are
+  unchanged. On Node 24 (Apple M1), `benchmarks/managed-reads.mjs` at load
+  5–6 measured 15–22% less median time reading 1,000 ignored events without
+  a `signal`, and 12–15% less for a 191-event tool call, over six runs with
+  an independent A/A within 3%. On a more loaded machine (load 7–106), one
+  streamed tool call read through `readStructured` used 7–20% less median
+  main-thread CPU across the OpenAI Responses, Chat Completions, Anthropic,
+  Vercel AI, and Gemini adapters, and 17% less through a `defineAdapter`
+  adapter, against an A/A spread of up to 5%. A repeat at load 5–16 measured
+  10% less for Anthropic and 5% for OpenAI Responses, against A/A spreads of
+  7% and 6%. Reads with a `signal`, and `getFieldState` on a 2,000-key
+  object, showed no change beyond noise.
 - Speed up pushes of short deltas, such as 2–8 character model tokens. Each
   push created a `DataView` and a `Uint8Array` over Wasm memory, encoded the
   chunk with `TextEncoder`, and called into Wasm twice for `bytesSeen`. The
@@ -116,22 +141,15 @@
   a scanner and 2.3 in a pool. Streaming 1 MiB through a pool takes 12–14% less
   time, and at 8 MiB a pool's `finish()` takes 11 ms instead of 74. Values,
   `partialValue` identity, and `changes` are unchanged in both snapshot modes.
-- Spend less CPU on each streamed event. `readStructured` without a `signal`
-  now creates two fewer promises per event, a `defineAdapter` adapter builds
-  each update without copying it, per-event bookkeeping skips array writes
-  that change nothing, and `getFieldState` no longer looks up the value it
-  already knows is partial. Updates, field states, cleanup, and errors are
-  unchanged. On Node 24 (Apple M1), `benchmarks/managed-reads.mjs` at load
-  5–6 measured 15–22% less median time reading 1,000 ignored events without
-  a `signal`, and 12–15% less for a 191-event tool call, over six runs with
-  an independent A/A within 3%. On a more loaded machine (load 7–106), one
-  streamed tool call read through `readStructured` used 7–20% less median
-  main-thread CPU across the OpenAI Responses, Chat Completions, Anthropic,
-  Vercel AI, and Gemini adapters, and 17% less through a `defineAdapter`
-  adapter, against an A/A spread of up to 5%. A repeat at load 5–16 measured
-  10% less for Anthropic and 5% for OpenAI Responses, against A/A spreads of
-  7% and 6%. Reads with a `signal`, and `getFieldState` on a 2,000-key
-  object, showed no change beyond noise.
+- Fix a partial number just over 800 characters failing every stream with
+  `WASM_TRAP` when Wasm memory runs out, instead of failing its own stream with
+  `WASM_OUT_OF_MEMORY` as 0.1.22 documents. Past 800 characters, a partial
+  number's patch is rewritten as `0.<800 digits>e<exponent>`, which can be up
+  to 6 bytes longer than the prefix it replaces, but only the prefix's length
+  was reserved. The extra bytes grew the patch buffer with an allocation that
+  aborts on failure, so near the 4 GiB wasm32 limit the shared instance
+  trapped. The reservation now covers the longest rewritten patch. Values were
+  never wrong.
 
 ## 0.1.22
 
